@@ -7,6 +7,7 @@
 
 > 2026-11-16：已接入外部 OLED（SDA20/SCL19），显示启动、扫描阶段与运行状态。
 > 下文保留最初无外设版本说明；当前实现与测试见 [OLED 驱动](oled-driver.md)。
+> Board3 的 GPIO6 侧视绿灯见 [Board3 绿灯驱动](board-led-driver.md)。
 
 目标按现有配置为 ESP32-C6；不假定 LED、BOOT 引脚，不访问未连接的外设。
 芯片型号也会在启动日志中报告。实际核心板资料到位后再添加板级映射。
@@ -55,20 +56,20 @@ Wi-Fi 与 BLE 顺序运行不代表已验证共存稳定性。USB 使用项目�
 
 | C API | 语义 |
 | --- | --- |
-| `tg_wifi_init` | 初始化 NVS、网络运行时、默认事件循环、STA 网卡和 Wi-Fi；启动驱动 |
+| `tg_wifi_init` | 初始化默认 NVS，取得 Wi-Fi 所有权，再准备共享网络运行时、默认事件循环和 STA 网卡，最后启动驱动 |
 | `tg_wifi_scan_start` | 提交异步扫描；通过 scan_ready 查询完成 |
 | `tg_wifi_scan_get_ap` | 读取指定结果的值副本；越界返回 ESP_ERR_NOT_FOUND |
 | `tg_wifi_connect` | 提交 STA 连接，成功返回不代表已经联网 |
 | `tg_wifi_disconnect` | 请求断开；等待 disconnecting=false 后再发起新操作 |
 | `tg_wifi_get_status` | 获取最新状态快照；generation 随事件变化 |
-| `tg_wifi_deinit` | 停止 Wi-Fi、注销本组件回调、销毁驱动与 STA 网卡 |
+| `tg_wifi_deinit` | 注销组件状态回调，停止射频并排空旧事件，释放网卡和驱动。失败时可重试剩余阶段 |
 
 状态区分 connecting、disconnecting、associated 与 has_ip。RSSI 仅在 associated 时有效。
 只有 has_ip=true 才表示获得 IPv4，仍不代表云端可达；IP 以四字节网络顺序传出。
 连接失败通过 disconnect_reason 报告 SDK 原因码，不在驱动内自动重连。
 共享默认事件循环与 esp-netif 运行时不会被组件销毁，便于后续其他网络服务复用。
 
-扫描回调取回 SDK 结果并释放 SDK 列表，再保存固定容量快照。
+扫描回调登记完成，应用任务轮询时取回结果并释放 SDK 列表。
 total_aps 表示发现数，stored_aps 是保留数；新扫描替换旧结果。
 scan_ready=true 后需检查 last_error，然后才能读取结果；零 AP 也是正常扫描结果。
 本例扫描与连接请求互斥；已连接且不在连接过渡期时允许扫描。
@@ -109,6 +110,11 @@ wifi.shutdown()?;
 Rust 示例请求 -10..80℃ 范围；`read` 返回真实芯片温度，越界和底层错误直接传播。
 `deinit` 先禁用再卸载，失败时保留可重试的状态。单任务独占，不允许重复初始化。
 芯片自热受无线与 CPU 负载影响，不把该值映射为外部环境传感器读数。
+
+温度 C 驱动分别跟踪安装和启用。启用失败时尝试卸载，回滚失败时保留句柄。
+禁用成功后如果卸载失败，下次 `deinit` 直接重试卸载。持有句柄时，SDK 返回的
+`ESP_ERR_INVALID_STATE` 映射为 `ESP_FAIL`。`components/tg_temperature/test/run-host-tests.sh`
+覆盖参数检查、安装和启用故障、回滚失败及分阶段卸载重试。
 
 `tg_system_get_info` 无需初始化，返回 esp_chip_model_t、SDK 修订号编码、
 esp_reset_reason_t、微秒时钟转换的毫秒运行时间及内存统计。

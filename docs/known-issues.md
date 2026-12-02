@@ -8,52 +8,25 @@
 
 ## C / `components/tg_zigbee`（owner：C 组件侧）
 
-### P0 `s_routes` 与 `s_bind_requests` 的跨上下文竞态
+### 已修复并通过宿主测试
 
-- 位置：`tg_zigbee.c` 的 `remember_route()`、`identity_at()`、`tg_zigbee_bind()`、`bind_result()`。
-- 现状：`s_routes` / `s_bind_requests` 同时被 SDK 回调和 app 任务读写，没有临界区。8 字节 IEEE 的 `memcpy` 不是原子操作，可能读到撕裂的路由；`bind_result()` 也可能读到正在初始化的 slot。
-- 影响：地址切换或 bind 高峰时可能误判身份、绑错设备、丢回调。
-- 建议：给两张表分别加 `portMUX` 临界区，回调侧不要获取 SDK 锁；所有读写都在同一临界区内完成。
-- 验证：C 主机测试覆盖“回调与 bind 并发”；或上板做地址切换 + bind 压测。
+| 项目 | C 侧处理 |
+| --- | --- |
+| P0 SDK 锁与表访问 | SDK 主循环派发回调与应用入口共用 SDK 锁。应用取锁后复查 `ready`，`s_lock` 只保护状态与计数。宿主桩覆盖取锁时就绪状态变化。 |
+| P1 IEEE 查询与换址 | 8 个查询槽通过 token、30 秒有效期和提交时的路由序号关联。查询成功后核对回显、IEEE、SDK 正反向映射及期间发生的路由变更。换址响应可替换旧 proof。同一设备刷新沿用原槽。16 条变更历史覆盖已清理或已淘汰的 proof，历史满后无法判定新鲜度的查询会被拒绝。 |
+| P1 Bind 身份与回调关联 | SDK 锁内复用 OnOff 的身份检查。8 个槽先保存请求快照再提交，SDK 回调用独立 token 取走快照，应用 ID 沿用既有 ABI。重复、过期回调和提交失败都按 token 处理，两个请求表使用 64 位单调毫秒时间。 |
+| P2 Active Endpoints / Simple Descriptor | 保留原始 ZDO status，日志区分 SDK、ZDO 和本地校验。成功响应核对短地址、端点、列表及描述符长度。每次发现最多提交 8 个不同的有效端点。 |
+| P2 地址与事件 | 扩展地址事件仅在身份一致时补短地址，否则保留 IEEE 与 `0xffff`。`tg_zigbee_address_for()` 校验双向映射及本地 proof。TX_CONFIRM 按地址模式读取对应字段并限频记录异常。缓存命中的 `resolve()` 遇队列满返回 `ESP_ERR_NO_MEM`，同时累计丢弃量。 |
 
-### P1 换短地址后 `identity_result()` 被旧路由 proof 卡 10 秒
+**Host Tested**。`components/tg_zigbee/test/run-host-tests.sh`（`zigbee_state_test` 与 `tg_zigbee_adapter_test`）及 `tests/zigbee-host`（13 项宿主测试）全部通过。**Build Verified**。`cargo build --target riscv32imac-esp-espidf` 完整固件构建与增量重编链接通过（已确认 `zigbee_state.c` 符号链接进 `tiny-gate` ELF）。
 
-- 位置：`identity_at()` 的 route proof 过滤 + `identity_result()` 的 `previous == ESP_ERR_INVALID_RESPONSE` 分支。
-- 现状：ZDO 已返回合法新地址，但只要 `s_routes` 里同一 IEEE 的旧地址仍在 `ROUTE_PROOF_MS` 内，`identity_at()` 就返回 `INVALID_RESPONSE`，合法响应被丢弃，`remember_route()` 也不会更新。
-- 影响：设备换短地址后最多 10 秒无法恢复命令路由。
-- 建议：对刚收到的、目标地址匹配的 ZDO 响应，清理同 IEEE 的旧 proof 并 `remember_route()`；不要把旧 proof 放在新响应之上。
-- 验证：模拟“旧地址 proof + 新地址 ZDO 响应”，确认一次成功。
+### 待上板验证
 
-### P1 `tg_zigbee_bind()` 未校验目标身份
-
-- 位置：`tg_zigbee_bind()`；对比 `tg_zigbee_send_onoff()` 已做 `identity_at()` 校验。
-- 现状：地址被复用或路由表滞后时，可能向错误设备提交 bind。
-- 建议：bind 前复用 `identity_at(address, resolved)`，与传入 IEEE 不一致时返回 `ESP_ERR_INVALID_RESPONSE`。
-- 验证：地址切换后 bind 错误设备，确认拒绝且不提交。
-
-### P1 回调中调用 SDK 地址查询的前置条件未确认
-
-- 位置：`identity_result()` 内调用 `ezb_address_short_by_extended()`；`lookup_ieee()` → `identity_at()` 也会从 ZCL 回调路径调用 SDK 地址 API。
-- 风险：如果这些 API 不是回调上下文安全，可能重入或死锁。现有注释只说明“回调不获取 SDK 锁”，没有证明地址查询可安全调用。
-- 建议：C 侧确认 SDK 文档/实现；若不确定，把地址解析移到服务任务，回调只入队原始地址。
-- 验证：回调路径压力测试 + 上板长时间运行。
-
-### P2 `descriptor_result()` / `endpoints_result()` 丢失 ZDO 状态
-
-- 现状：非零 `result->rsp->status` 被压成 `ESP_FAIL`，上层只能看到“失败”。
-- 建议：保留原始 ZDO status（或单独字段），便于日志和失败分类。
-
-### P2 扩展地址事件在短地址未解析时被 Rust 丢弃
-
-- 位置：`from_header()` 的 `EZB_ADDR_MODE_EXT` 分支；短地址保持 `0xffff`，Rust `observe()` 因 `is_peer()` 直接返回 `None`。
-- 影响：只带扩展地址的 ZCL 事件可能丢失。
-- 建议：C 侧尽量解析短地址；无法解析时明确标记，Rust 侧再决定是否按 IEEE 暂存。
-
-### P2 TX_CONFIRM 的 cluster 需要上板确认
-
-- 现状：`tg_zigbee_send_onoff()` 使用 typed OnOff 命令，未显式设置 cluster；Rust `Pending` 用 `target.cluster` 匹配 TX_CONFIRM。
-- 风险：若 SDK 的 `ezb_af_user_cnf_t.cluster_id` 不是 `0x0006`，Rust 会忽略确认，命令只能超时。
-- 建议：上板抓一次 TX_CONFIRM，确认 `cluster_id`、`dst_ep`、`tsn` 与请求一致；必要时在 C 侧记录或断言。
+- 用两台可独立控制的节点检查回调内查表、真实换址、短地址复用、Announce/Leave 与迟到 IEEE 响应的先后关系。确认 Leave 后 SDK 旧映射的失效时序。
+- 验证 Bind 迟到回调和实际绑定上报。选择依赖绑定才上报的设备，检查 Bind 和 Configure Reporting 回执及实际报告。
+- 抓取 OnOff 成功及失败的 TX_CONFIRM，核对地址模式、目标地址与端点、Cluster（OnOff 为 `0x0006`）、TSN、request ID 和 status。typed OnOff 的发送 Cluster 已由本地 SDK 2.1.0 库核实。
+- 用多端点及属性突发测试队列溢出和恢复，记录取锁超时、SDK 任务栈余量及实机长时间运行情况。核对 SDK 对异常变长属性和描述符的解析。
+- 观察异步启动或主循环失败后的就绪状态与重启恢复。Read、Configure Reporting 和 Discover 的现有入口只接收短地址，设备身份验证受公开 ABI 限制。
 
 ## Rust 主线（owner：Rust 侧）
 

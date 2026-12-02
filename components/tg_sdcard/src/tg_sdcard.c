@@ -16,22 +16,30 @@
 #define TF_MAX_CLOCK_KHZ 4000
 
 static const char *TAG = "tg_sdcard";
-static bool s_bus_initialized, s_device_attached, s_vfs_registered, s_mounted;
+static bool s_bus_initialized, s_device_attached, s_diskio_registered;
+static bool s_vfs_registered, s_fatfs_registered, s_mounted;
 static sdspi_dev_handle_t s_device;
 static sdmmc_card_t s_card;
 static BYTE s_drive;
 static char s_drive_path[3];
+static uint64_t s_capacity_bytes;
+
+static esp_err_t release_error(const char *step, esp_err_t err)
+{
+    ESP_LOGE(TAG, "%s: %s", step, esp_err_to_name(err));
+    return err == ESP_ERR_INVALID_STATE ? ESP_FAIL : err;
+}
 
 static esp_err_t close_spi_card(void)
 {
     if (s_device_attached) {
         esp_err_t err = sdspi_host_remove_device(s_device);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) return release_error("remove SDSPI device", err);
         s_device_attached = false;
     }
     if (s_bus_initialized) {
         esp_err_t err = spi_bus_free(TF_HOST);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) return release_error("free SPI2", err);
         s_bus_initialized = false;
     }
     return ESP_OK;
@@ -42,6 +50,7 @@ static esp_err_t report_failure(const char *step, esp_err_t err, esp_err_t clean
     ESP_LOGE(TAG, "%s: %s", step, esp_err_to_name(err));
     if (cleanup != ESP_OK) {
         ESP_LOGE(TAG, "cleanup failed: %s", esp_err_to_name(cleanup));
+        if (err == ESP_ERR_INVALID_STATE) return ESP_FAIL;
     }
     return err;
 }
@@ -81,6 +90,16 @@ static esp_err_t open_spi_card(void)
     step = "identify card over SPI";
     err = sdmmc_card_init(&host, &s_card);
     if (err != ESP_OK) goto fail;
+
+    step = "validate card geometry";
+    const int sector_size = s_card.csd.sector_size;
+    if (s_card.csd.capacity <= 0 || sector_size < FF_MIN_SS || sector_size > FF_MAX_SS ||
+        (sector_size & (sector_size - 1)) != 0) {
+        err = ESP_ERR_INVALID_SIZE;
+        goto fail;
+    }
+    // Both positive SDK fields are signed int. Widen before multiplying.
+    s_capacity_bytes = (uint64_t)s_card.csd.capacity * (uint64_t)sector_size;
     return ESP_OK;
 
 fail:
@@ -107,7 +126,10 @@ esp_err_t tg_sdcard_init(void)
     if (err != ESP_OK) goto fail;
     s_vfs_registered = true;
     ff_diskio_register_sdmmc(s_drive, &s_card);
+    s_diskio_registered = true;
 
+    // f_mount may publish fs in the global volume table before probing fails.
+    s_fatfs_registered = true;
     FRESULT result = f_mount(fs, s_drive_path, 1);
     if (result != FR_OK) {
         ESP_LOGE(TAG, "FAT mount failed (FatFs code %d)", result);
@@ -127,32 +149,40 @@ bool tg_sdcard_is_mounted(void)
     return s_mounted;
 }
 
-static void fill_card_info(tg_sdcard_info_t *info)
-{
-    *info = (tg_sdcard_info_t) {
-        .capacity_bytes = (uint64_t)s_card.csd.capacity * s_card.csd.sector_size,
-        .sector_size_bytes = s_card.csd.sector_size,
-        .clock_khz = s_card.real_freq_khz,
-    };
-}
-
 esp_err_t tg_sdcard_get_info(tg_sdcard_info_t *info)
 {
     if (!info) return ESP_ERR_INVALID_ARG;
     if (!s_mounted) return ESP_ERR_INVALID_STATE;
-    fill_card_info(info);
+    *info = (tg_sdcard_info_t) {
+        .capacity_bytes = s_capacity_bytes,
+        .sector_size_bytes = s_card.csd.sector_size,
+        .clock_khz = s_card.real_freq_khz,
+    };
     return ESP_OK;
 }
 
 esp_err_t tg_sdcard_deinit(void)
 {
-    if (s_vfs_registered) {
-        if (f_mount(NULL, s_drive_path, 0) != FR_OK) return ESP_FAIL;
+    if (s_fatfs_registered) {
+        FRESULT result = f_mount(NULL, s_drive_path, 0);
+        if (result != FR_OK) {
+            ESP_LOGE(TAG, "FAT detach failed (FatFs code %d)", result);
+            return ESP_FAIL;
+        }
+        s_fatfs_registered = false;
         s_mounted = false;
-        esp_err_t err = esp_vfs_fat_unregister_path(TG_SDCARD_MOUNT_PATH);
-        if (err != ESP_OK) return err;
-        ff_diskio_unregister(s_drive);
-        s_vfs_registered = false;
     }
-    return close_spi_card();
+    esp_err_t vfs_error = ESP_OK;
+    if (s_vfs_registered) {
+        // IDF v6.1 removes the FAT context even if esp_vfs_unregister fails.
+        esp_err_t err = esp_vfs_fat_unregister_path(TG_SDCARD_MOUNT_PATH);
+        s_vfs_registered = false;
+        if (err != ESP_OK) vfs_error = release_error("unregister FAT VFS", err);
+    }
+    if (s_diskio_registered) {
+        ff_diskio_unregister(s_drive);
+        s_diskio_registered = false;
+    }
+    esp_err_t spi_error = close_spi_card();
+    return vfs_error != ESP_OK ? vfs_error : spi_error;
 }

@@ -1,0 +1,524 @@
+PROTEL NETLIST 2.0
+[
+DESIGNATOR
+USB1
+FOOTPRINT
+USB_ TYPE-C-6P
+PARTTYPE
+USB_ Type-C-6P
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge3
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+USB1
+Device
+USB_ Type-C-6P
+PCB Layer
+Default
+Symbol
+USB_ TYPE-C-6P
+Supplier Footprint
+SMD
+3D Model Title
+USB-SMD_U262-061N-4BVC11
+Name
+
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+C1
+FOOTPRINT
+CAP-TH_L18.0-W9.6-P12.00-D1.0
+PARTTYPE
+SP-5R5-Z474VYA
+DESCRIPTION
+容值:0.47F;精度:-20%~+80%;额定电压:5.5V;漏电流:-;等效串联电阻(ESR):650mΩ@1kHz;
+Component Kind
+Standard
+Unique ID
+gge4
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+SP-5R5-Z474VYA
+PCB Layer
+Default
+Symbol
+SP-5R5-Z474VYA
+Designator
+C1
+LCSC Part Name
+470mF -20%~+80% 5.5V
+Supplier Part
+C128282
+Manufacturer
+KAMCAP(凯美)
+Manufacturer Part
+SP-5R5-Z474VYA
+Supplier Footprint
+插件,P=12mm
+JLCPCB Part Class
+Extended Part
+Datasheet
+https://item.szlcsc.com/datasheet/SP-5R5-Z474VYA/139567.html
+Supplier
+LCSC
+3D Model Title
+CAP-TH_L18.1-W9.6-H25.5-P12.0
+Value
+0.47F
+Tolerance
+-20%~+80%
+Voltage Rating
+5.5V
+Current - Leakage
+-
+Equivalent Series Resistance(ESR)
+650mΩ@1kHz
+Lifetime
+1000hrs@70℃
+Operating Temperature
+-40℃~+70℃
+Diameter
+-
+Height - Seated(Max)
+18mm
+Name
+0.47F
+Description
+容值:0.47F;精度:-20%~+80%;额定电压:5.5V;漏电流:-;等效串联电阻(ESR):650mΩ@1kHz;
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+R1
+FOOTPRINT
+R0805
+PARTTYPE
+Res_0805
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge5
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+R1
+Device
+Res_0805
+PCB Layer
+Default
+Symbol
+电阻
+Supplier Footprint
+0805
+Value
+5.1K
+3D Model Title
+R0805_L2.0-W1.3-H0.6
+Name
+5.1K
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+R2
+FOOTPRINT
+R0805
+PARTTYPE
+Res_0805
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge6
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+R2
+Device
+Res_0805
+PCB Layer
+Default
+Symbol
+电阻
+Supplier Footprint
+0805
+Value
+5.1K
+3D Model Title
+R0805_L2.0-W1.3-H0.6
+Name
+5.1K
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+D1
+FOOTPRINT
+SMA_L4.3-W2.6-LS5.0-RD
+PARTTYPE
+SS34
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge7
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+SS34
+PCB Layer
+Default
+Symbol
+SS34_C9900023345
+Designator
+D1
+LCSC Part Name
+SS34
+Supplier Part
+C9900023345
+Manufacturer
+
+Manufacturer Part
+SS34
+Supplier Footprint
+SMA,DO-214AC
+JLCPCB Part Class
+Extended Part
+Datasheet
+
+Supplier
+LCSC
+3D Model Title
+SMA_L4.3-W2.6-LS5.0-RD
+Name
+SS34
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+R3
+FOOTPRINT
+R0805
+PARTTYPE
+Res_0805
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge8
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+R3
+Device
+Res_0805
+PCB Layer
+Default
+Symbol
+电阻
+Supplier Footprint
+0805
+Value
+10
+3D Model Title
+R0805_L2.0-W1.3-H0.6
+Name
+10
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+R4
+FOOTPRINT
+R0805
+PARTTYPE
+Res_0805
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge9
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+R4
+Device
+Res_0805
+PCB Layer
+Default
+Symbol
+电阻
+Supplier Footprint
+0805
+Value
+10K
+3D Model Title
+R0805_L2.0-W1.3-H0.6
+Name
+10K
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+R5
+FOOTPRINT
+R0805
+PARTTYPE
+Res_0805
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge10
+Add into BOM
+yes
+Convert to PCB
+yes
+Designator
+R5
+Device
+Res_0805
+PCB Layer
+Default
+Symbol
+电阻
+Supplier Footprint
+0805
+Value
+10K
+3D Model Title
+R0805_L2.0-W1.3-H0.6
+Name
+10K
+Description
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+H1
+FOOTPRINT
+HDR-TH_10P-P2.54-V-F
+PARTTYPE
+HDR-F_2.54_1x10P
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge11
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+HDR-F_2.54_1x10P
+PCB Layer
+Default
+Symbol
+X5511FV-10-C70D30-1000
+Designator
+H1
+Supplier Part
+C2684744
+Supplier Footprint
+插件
+3D Model Title
+HDR-TH_10P-P2.54-F-LI-1X10P
+Description
+
+Name
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+[
+DESIGNATOR
+H2
+FOOTPRINT
+HDR-TH_10P-P2.54-V-F
+PARTTYPE
+HDR-F_2.54_1x10P
+DESCRIPTION
+
+Component Kind
+Standard
+Unique ID
+gge12
+Add into BOM
+yes
+Convert to PCB
+yes
+Device
+HDR-F_2.54_1x10P
+PCB Layer
+Default
+Symbol
+X5511FV-10-C70D30-1000
+Designator
+H2
+Supplier Part
+C2684744
+Supplier Footprint
+插件
+3D Model Title
+HDR-TH_10P-P2.54-F-LI-1X10P
+Description
+
+Name
+
+Reuse Block
+
+Group ID
+
+Channel ID
+
+
+*
+]
+(
+GND 
+USB1-B12 USB_ Type-C-6P-GND Input   
+USB1-A12 USB_ Type-C-6P-GND Input   
+C1-2 SP-5R5-Z474VYA-2 Input   
+R1-1 Res_0805-1 Input   
+R2-1 Res_0805-1 Input   
+R4-1 Res_0805-1 Input   
+)
+(
+$1N2 
+USB1-B9 USB_ Type-C-6P-VBUS Input   
+USB1-A9 USB_ Type-C-6P-VBUS Input   
+R3-2 Res_0805-2 Input   
+R5-1 Res_0805-1 Input   
+)
+(
+$1N4 
+USB1-B5 USB_ Type-C-6P-CC2 Input   
+R2-2 Res_0805-2 Input   
+)
+(
+$1N3 
+USB1-A5 USB_ Type-C-6P-CC1 Input   
+R1-2 Res_0805-2 Input   
+)
+(
+VBUS_5V 
+C1-1 SP-5R5-Z474VYA-1 Input   
+D1-1 SS34-K Passive 
+H2-1 HDR-F_2.54_1x10P-1 Passive 
+)
+(
+$1N11 
+D1-2 SS34-A Passive 
+R3-1 Res_0805-1 Input   
+)
+(
+IO14 
+R4-2 Res_0805-2 Input   
+R5-2 Res_0805-2 Input   
+H2-8 HDR-F_2.54_1x10P-8 Passive 
+)

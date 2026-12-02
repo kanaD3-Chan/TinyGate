@@ -1,0 +1,152 @@
+{
+  "name": "TinyGate",
+  "owner_uuid": "085ad447533f4e49beccd77da5a01b56",
+  "creator_uuid": "085ad447533f4e49beccd77da5a01b56",
+  "created_at": "2026-11-19 11:15:19",
+  "updated_at": "2026-11-19 11:15:19",
+  "modifier_uuid": "085ad447533f4e49beccd77da5a01b56",
+  "content": "",
+  "archive": false,
+  "cbb_project": 0,
+  "thumb": "",
+  "ticket": 1,
+  "g_ticket": 1,
+  "boards": [],
+  "block_symbol_attrs_groups": {},
+  "default_sheet": "6b69059c12533052",
+  "branch_uuid": "",
+  "pcb_count": 0,
+  "format": "folder",
+  "profile": {
+    "boards": {
+      "d464f623545bc7ef": {
+        "uuid": "d464f623545bc7ef",
+        "title": "Board1",
+        "zIndex": 1
+      },
+      "afdbd517c165870a": {
+        "uuid": "afdbd517c165870a",
+        "title": "Board2",
+        "zIndex": 3
+      },
+      "32013e6430dfd9da": {
+        "uuid": "32013e6430dfd9da",
+        "title": "Board3",
+        "zIndex": 4
+      }
+    },
+    "schematics": {
+      "217665381e80deba": {
+        "uuid": "217665381e80deba",
+        "name": "Schematic1",
+        "board": "d464f623545bc7ef",
+        "source": "",
+        "version": "1795609254689",
+        "updateTime": 1795609254689
+      },
+      "abda8ba841af530a": {
+        "uuid": "abda8ba841af530a",
+        "name": "Schematic2",
+        "board": "afdbd517c165870a",
+        "source": "",
+        "version": "1795609492716",
+        "updateTime": 1795609492716
+      },
+      "f90b9352bd6d34c7": {
+        "uuid": "f90b9352bd6d34c7",
+        "name": "Schematic3",
+        "board": "32013e6430dfd9da",
+        "source": "",
+        "version": "1795611269073",
+        "updateTime": 1795611269073
+      }
+    },
+    "sheets": {
+      "42d0029d36206f29": {
+        "uuid": "42d0029d36206f29",
+        "title": "P1",
+        "schematic_uuid": "217665381e80deba",
+        "zIndex": 1,
+        "source": "",
+        "version": "1795609254689",
+        "updateTime": 1795609254689
+      },
+      "a0b146a18b9b01ba": {
+        "uuid": "a0b146a18b9b01ba",
+        "title": "P1",
+        "schematic_uuid": "abda8ba841af530a",
+        "zIndex": 1,
+        "source": "",
+        "version": "1795609492716",
+        "updateTime": 1795609492716
+      },
+      "1ab972abdb7aa3ce": {
+        "uuid": "1ab972abdb7aa3ce",
+        "title": "P1",
+        "schematic_uuid": "f90b9352bd6d34c7",
+        "zIndex": 1,
+        "source": "",
+        "version": "1795611269073",
+        "updateTime": 1795611269073
+      }
+    },
+    "pcbs": {
+      "955baa9f0eb5cafa": {
+        "uuid": "955baa9f0eb5cafa",
+        "title": "PCB1",
+        "board": "d464f623545bc7ef",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1795609628572",
+        "updateTime": 1795609628572
+      },
+      "8a530673b3510d11": {
+        "uuid": "8a530673b3510d11",
+        "title": "PCB2",
+        "board": "afdbd517c165870a",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1795610669643",
+        "updateTime": 1795610669643
+      },
+      "46b5496b7ea56f2a": {
+        "uuid": "46b5496b7ea56f2a",
+        "title": "PCB3",
+        "board": "32013e6430dfd9da",
+        "parent_uuid": "",
+        "source": "",
+        "version": "1795839901206",
+        "updateTime": 1795839901206
+      }
+    },
+    "panels": {},
+    "blockSymbols": {},
+    "owner": {
+      "uuid": "085ad447533f4e49beccd77da5a01b56"
+    },
+    "simSchematics": {},
+    "simulations": {}
+  },
+  "config": {
+    "defaultSheet": "6b69059c12533052",
+    "settings": {
+      "UNIVERSAL": {
+        "dataType": "UNIVERSAL",
+        "data": {
+          "allowLibRename": true,
+          "defaultNetName": true,
+          "wireMultipleNet": true,
+          "netFlagCrossLayerConnection": true,
+          "netLabelCrossPageConnection": true,
+          "busGenerateNetClass": true,
+          "relevanceDisplayRow": "SINGLE",
+          "relevanceBelongSchPage": "NAME",
+          "relevanceLocation": "ZONE",
+          "multipartCrossLayer": true,
+          "nonElectronicAddIntoBom": false,
+          "nonElectronicUpdatePcb": false
+        }
+      }
+    }
+  }
+}

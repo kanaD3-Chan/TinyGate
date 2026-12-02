@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TinyGate Board3 合并 BOM 元件确认清单</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-soft: #eff6ff;
+      --success: #16a34a;
+      --success-soft: #f0fdf4;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --merged: #7c3aed;
+      --merged-soft: #f5f3ff;
+      --row-hover: #f1f5f9;
+      --row-checked: #f8fafc;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-soft: rgba(59, 130, 246, 0.15);
+        --success: #22c55e;
+        --success-soft: rgba(34, 197, 94, 0.14);
+        --warn: #f59e0b;
+        --warn-soft: rgba(245, 158, 11, 0.14);
+        --merged: #a78bfa;
+        --merged-soft: rgba(167, 139, 250, 0.14);
+        --row-hover: #273449;
+        --row-checked: #162032;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .container { max-width: 1320px; margin: 0 auto; }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    h1 { margin: 0; font-size: 20px; font-weight: 700; }
+    .subtitle { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .stat-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-value { font-size: 20px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+    .progress-wrap {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+    }
+    .progress-bar-bg {
+      height: 10px;
+      background: var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--success);
+      transition: width 0.2s ease;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .filters, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: all 0.15s;
+    }
+    .btn:hover { border-color: var(--primary); color: var(--primary); }
+    .btn.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .btn-primary:hover { opacity: 0.9; color: #fff; }
+    input[type="search"] {
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 7px;
+      min-width: 240px;
+      font-size: 13px;
+    }
+    .table-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    th {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      background: var(--row-checked);
+      white-space: nowrap;
+    }
+    tbody tr { cursor: pointer; transition: background 0.12s; }
+    tbody tr:hover { background: var(--row-hover); }
+    tbody tr.checked { background: var(--row-checked); }
+    tbody tr.checked td.dim-on-check { opacity: 0.58; text-decoration: line-through; }
+    .cb-cell { width: 44px; text-align: center; }
+    input[type="checkbox"] { width: 17px; height: 17px; cursor: pointer; accent-color: var(--success); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .badge-ok { background: var(--success-soft); color: var(--success); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+    .badge-merged { background: var(--merged-soft); color: var(--merged); }
+    .note-input {
+      width: 100%;
+      min-width: 150px;
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    .note-input:focus { outline: none; border-color: var(--primary); background: var(--card); }
+    .qty-pill {
+      display: inline-block;
+      min-width: 26px;
+      text-align: center;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    @media print {
+      .toolbar, .actions { display: none; }
+      body { padding: 0; background: #fff; color: #000; }
+      .table-card, .stat-card, .progress-wrap { border-color: #ccc; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>TinyGate Board3 合并 BOM 元件确认清单</h1>
+        <p class="subtitle">基于 Schematic3 / PCB3（共 27 种物料 / 42 颗元器件），勾选状态与自填料号自动保存至本地浏览器。</p>
+      </div>
+      <div class="actions">
+        <button class="btn" onclick="checkAllVisible(true)">勾选当前筛选</button>
+        <button class="btn" onclick="checkAllVisible(false)">取消当前筛选</button>
+        <button class="btn" onclick="resetAll()">重置全部</button>
+        <button class="btn btn-primary" onclick="exportCsv()">导出确认 CSV</button>
+      </div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">已确认物料种类</div>
+        <div class="stat-value"><span id="statTypes">0</span> / 27</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">已确认元器件总数</div>
+        <div class="stat-value"><span id="statQty">0</span> / 42</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">通用合并项</div>
+        <div class="stat-value" style="color: var(--merged);">4 组</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">原表待补立创料号</div>
+        <div class="stat-value" style="color: var(--warn);"><span id="statMissing">9</span> 项</div>
+      </div>
+    </div>
+
+    <div class="progress-wrap">
+      <div style="display:flex; justify-content:space-between; font-size:13px;">
+        <span>采购 / 备料 / 核对进度</span>
+        <strong id="progressText">0%</strong>
+      </div>
+      <div class="progress-bar-bg">
+        <div class="progress-bar-fill" id="progressBar"></div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="filters">
+        <button class="btn active" data-filter="all" onclick="setFilter('all', this)">全部 (27)</button>
+        <button class="btn" data-filter="unchecked" onclick="setFilter('unchecked', this)">未勾选</button>
+        <button class="btn" data-filter="checked" onclick="setFilter('checked', this)">已勾选</button>
+        <button class="btn" data-filter="merged" onclick="setFilter('merged', this)">通用合并项 (4)</button>
+        <button class="btn" data-filter="missing" onclick="setFilter('missing', this)">缺料号待确认 (9)</button>
+      </div>
+      <input type="search" id="searchBox" placeholder="搜索位号、型号、封装、立创料号..." oninput="render()" />
+    </div>
+
+    <div class="table-card">
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th class="cb-cell">确认</th>
+              <th>#</th>
+              <th>数量</th>
+              <th>位号</th>
+              <th>规格 / 型号</th>
+              <th>封装</th>
+              <th>制造商</th>
+              <th>立创料号</th>
+              <th>标签</th>
+              <th>备注 / 实配料号</th>
+            </tr>
+          </thead>
+          <tbody id="bomBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const BOM_DATA = [
+      { id: 1, qty: 1, des: "C1", spec: "0.47F / 5.5V (SP-5R5-Z474VYA)", fp: "CAP-TH_L18.0-W9.6-P12.00-D1.0", mfg: "KAMCAP(凯美)", lcsc: "C128282", merged: false, missing: false, note: "超级电容（Bottom层）" },
+      { id: 2, qty: 3, des: "C2, C3, C5", spec: "22uF / 16V X7R (MSASE31LBB7226MTNA01)", fp: "C1206", mfg: "TAIYO YUDEN(太诱)", lcsc: "C5677425", merged: true, missing: false, note: "已合并：原C5为10uF 1206" },
+      { id: 3, qty: 1, des: "C4", spec: "1nF", fp: "C0805", mfg: "—", lcsc: "", merged: false, missing: true, note: "Type-C屏蔽电容，建议补50V 0805(如C1710)" },
+      { id: 4, qty: 1, des: "C6", spec: "100nF", fp: "C0603", mfg: "—", lcsc: "", merged: false, missing: true, note: "TF去耦，建议基础库C14663" },
+      { id: 5, qty: 3, des: "C7, C9, C10", spec: "4.7uF (≥10V)", fp: "C0603", mfg: "—", lcsc: "", merged: true, missing: true, note: "已合并：原C9/C10为1uF 0603" },
+      { id: 6, qty: 2, des: "D1, D2", spec: "PMEG3010ER-QX (30V 1A)", fp: "SOD-123W_L2.8-W1.8-LS3.7-RD", mfg: "Nexperia(安世)", lcsc: "C5311566", merged: false, missing: false, note: "防倒灌肖特基" },
+      { id: 7, qty: 1, des: "D4", spec: "BAT54C,215 (30V 200mA)", fp: "SOT-23-3_L2.9-W1.6-P1.90-LS2.8-BR", mfg: "Nexperia(安世)", lcsc: "C37704", merged: false, missing: false, note: "共阴极双肖特基" },
+      { id: 8, qty: 1, des: "D5", spec: "PMEG3020ER (30V 2A)", fp: "SOD-123FL_L2.8-W1.8-LS3.7-RD", mfg: "SHIKUES(时科)", lcsc: "C2687555", merged: false, missing: false, note: "电容放电肖特基" },
+      { id: 9, qty: 1, des: "H1", spec: "HDR-F_2.54_1x4P", fp: "HDR-TH_4P-P2.54-V-F", mfg: "—", lcsc: "C2718488", merged: false, missing: false, note: "OLED 2.54mm 1x4P排母" },
+      { id: 10, qty: 2, des: "HDR1, HDR2", spec: "HDR-F_2.54_1x10P", fp: "HDR-TH_10P-P2.54-V-F", mfg: "—", lcsc: "C2684744", merged: false, missing: false, note: "SuperMini核心板排母座" },
+      { id: 11, qty: 1, des: "J4", spec: "DM3AT-SF-PEJM5", fp: "SD-SMD_DM3AT-SF-PEJM5", mfg: "HRS(广濑)", lcsc: "C114218", merged: false, missing: false, note: "自弹式MicroSD卡座" },
+      { id: 12, qty: 1, des: "L1", spec: "1uH (74438357010, Isat 9.6A)", fp: "IND-SMD_L4.1-W4.1_SPM40XX", mfg: "Wurth(伍尔特)", lcsc: "C5542269", merged: false, missing: false, note: "升压功率电感" },
+      { id: 13, qty: 1, des: "Q1", spec: "BSS138 (50V 0.22A N-MOS)", fp: "SOT-23-3_L3.0-W1.7-P0.95-LS2.9-BR", mfg: "AnBon(安邦)", lcsc: "C193019", merged: false, missing: false, note: "掉电检测反相开关" },
+      { id: 14, qty: 2, des: "R1, R2", spec: "5.1kΩ", fp: "R0603", mfg: "—", lcsc: "", merged: false, missing: true, note: "CC下拉，建议基础库C23186" },
+      { id: 15, qty: 1, des: "R3", spec: "22Ω ±1% 2W (CRH2512F22R0E04Z)", fp: "R2512_EVEROHMS_CRH", mfg: "Ever Ohms Tech(天二)", lcsc: "C175252", merged: false, missing: false, note: "充电限流电阻" },
+      { id: 16, qty: 1, des: "R5", spec: "680Ω", fp: "R0603", mfg: "—", lcsc: "", merged: false, missing: true, note: "LED限流，建议基础库C23232" },
+      { id: 17, qty: 1, des: "R6", spec: "732kΩ ±1%", fp: "R0603", mfg: "—", lcsc: "", merged: false, missing: true, note: "关键分压，务必选±1%精度" },
+      { id: 18, qty: 2, des: "R7, R9", spec: "100kΩ ±1% (RC0603FR-07100KL)", fp: "R0603", mfg: "YAGEO(国巨)", lcsc: "C14675", merged: true, missing: false, note: "已合并：原R7(100K)+R9(100kΩ)" },
+      { id: 19, qty: 1, des: "R8", spec: "1MΩ", fp: "R0603", mfg: "—", lcsc: "", merged: false, missing: true, note: "Type-C泄放，建议基础库C22935" },
+      { id: 20, qty: 1, des: "R10", spec: "4.7kΩ ±1% (RC0603FR-074K7L)", fp: "R0603", mfg: "YAGEO(国巨)", lcsc: "C99782", merged: false, missing: false, note: "BOOST_EN下拉" },
+      { id: 21, qty: 8, des: "R4, R11~R17", spec: "10kΩ ±1% (RC0603FR-0710KL)", fp: "R0603", mfg: "YAGEO(国巨)", lcsc: "C98220", merged: true, missing: false, note: "已合并：原R4为2.2K 0603" },
+      { id: 22, qty: 1, des: "SW1", spec: "TS36CA-0.7", fp: "SW-SMD_TS36CA", mfg: "SHOU HAN(首韩)", lcsc: "C412365", merged: false, missing: false, note: "侧按轻触开关(GPIO7)" },
+      { id: 23, qty: 1, des: "SW2", spec: "拨动开关_正", fp: "拨动开关", mfg: "—", lcsc: "", merged: false, missing: true, note: "自建封装，按实物焊盘确认" },
+      { id: 24, qty: 1, des: "U1", spec: "TPS61023DRLR", fp: "SOT-563_L1.6-W1.2-P0.50-LS1.6-BR", mfg: "TI(德州仪器)", lcsc: "C919459", merged: false, missing: false, note: "5V同步升压IC" },
+      { id: 25, qty: 1, des: "U3", spec: "TLV75733PDBVR", fp: "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BL", mfg: "TI(德州仪器)", lcsc: "C485517", merged: false, missing: false, note: "3.3V 1A LDO" },
+      { id: 26, qty: 1, des: "U4", spec: "APA3010CGCK-GX", fp: "LED-SMD_3P-L3.0-W2.0-R-RD", mfg: "Kingbright(今台)", lcsc: "C5878933", merged: false, missing: false, note: "侧发光绿灯(GPIO6)" },
+      { id: 27, qty: 1, des: "USB1", spec: "USB_ Type-C-6P", fp: "USB_ TYPE-C-6P", mfg: "—", lcsc: "", merged: false, missing: true, note: "6P Type-C母座，核对焊盘选料" }
+    ];
+
+    const STORAGE_KEY = "tinygate_board3_bom_state_v1";
+    let state = loadState();
+    let currentFilter = "all";
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        return raw ? JSON.parse(raw) : { checked: {}, notes: {} };
+      } catch {
+        return { checked: {}, notes: {} };
+      }
+    }
+
+    function saveState() {
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+    }
+
+    function matchesFilter(item) {
+      const isChecked = !!state.checked[item.id];
+      if (currentFilter === "checked" && !isChecked) return false;
+      if (currentFilter === "unchecked" && isChecked) return false;
+      if (currentFilter === "merged" && !item.merged) return false;
+      if (currentFilter === "missing" && !item.missing) return false;
+
+      const q = document.getElementById("searchBox").value.trim().toLowerCase();
+      if (!q) return true;
+      const customNote = state.notes[item.id] ?? item.note;
+      const hay = [item.des, item.spec, item.fp, item.mfg, item.lcsc, customNote].join(" ").toLowerCase();
+      return hay.includes(q);
+    }
+
+    function setFilter(filter, btn) {
+      currentFilter = filter;
+      document.querySelectorAll(".filters .btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      render();
+    }
+
+    function toggleItem(id) {
+      state.checked[id] = !state.checked[id];
+      saveState();
+      render();
+    }
+
+    function updateNote(id, value) {
+      state.notes[id] = value;
+      saveState();
+    }
+
+    function checkAllVisible(val) {
+      BOM_DATA.filter(matchesFilter).forEach(item => { state.checked[item.id] = val; });
+      saveState();
+      render();
+    }
+
+    function resetAll() {
+      if (!confirm("确定清空所有勾选状态和自定义备注吗？")) return;
+      state = { checked: {}, notes: {} };
+      saveState();
+      render();
+    }
+
+    function exportCsv() {
+      const headers = ["已确认", "序号", "数量", "位号", "规格型号", "封装", "制造商", "立创料号", "是否合并", "备注或实配料号"];
+      const rows = BOM_DATA.map(item => [
+        state.checked[item.id] ? "YES" : "NO",
+        item.id,
+        item.qty,
+        item.des,
+        item.spec,
+        item.fp,
+        item.mfg,
+        item.lcsc || "待补",
+        item.merged ? "是" : "否",
+        state.notes[item.id] ?? item.note
+      ]);
+      const csv = "\uFEFF" + [headers, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "TinyGate_Board3_BOM_Confirmed.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function render() {
+      const tbody = document.getElementById("bomBody");
+      const visible = BOM_DATA.filter(matchesFilter);
+      tbody.innerHTML = visible.map(item => {
+        const isChecked = !!state.checked[item.id];
+        const noteVal = state.notes[item.id] ?? item.note;
+        const badges = [];
+        if (item.merged) badges.push('<span class="badge badge-merged">已合并</span>');
+        if (item.missing) badges.push('<span class="badge badge-warn">缺料号</span>');
+        if (!item.merged && !item.missing) badges.push('<span class="badge badge-ok">就绪</span>');
+        return `
+          <tr class="${isChecked ? 'checked' : ''}" onclick="toggleItem(${item.id})">
+            <td class="cb-cell" onclick="event.stopPropagation()">
+              <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="toggleItem(${item.id})" />
+            </td>
+            <td class="dim-on-check mono">${item.id}</td>
+            <td class="dim-on-check"><span class="qty-pill">${item.qty}</span></td>
+            <td class="dim-on-check mono"><strong>${escapeHtml(item.des)}</strong></td>
+            <td class="dim-on-check">${escapeHtml(item.spec)}</td>
+            <td class="dim-on-check mono">${escapeHtml(item.fp)}</td>
+            <td class="dim-on-check">${escapeHtml(item.mfg)}</td>
+            <td class="dim-on-check mono">${item.lcsc ? escapeHtml(item.lcsc) : '<span style="color:var(--warn)">待补</span>'}</td>
+            <td>${badges.join(" ")}</td>
+            <td onclick="event.stopPropagation()">
+              <input class="note-input" type="text" value="${escapeHtml(noteVal)}" onchange="updateNote(${item.id}, this.value)" />
+            </td>
+          </tr>
+        `;
+      }).join("");
+
+      const checkedItems = BOM_DATA.filter(i => state.checked[i.id]);
+      const checkedTypes = checkedItems.length;
+      const checkedQty = checkedItems.reduce((s, i) => s + i.qty, 0);
+      const pct = Math.round((checkedTypes / BOM_DATA.length) * 100);
+      document.getElementById("statTypes").textContent = checkedTypes;
+      document.getElementById("statQty").textContent = checkedQty;
+      document.getElementById("progressText").textContent = `${pct}% (${checkedTypes}/27 种，${checkedQty}/42 颗)`;
+      document.getElementById("progressBar").style.width = `${pct}%`;
+    }
+
+    render();
+  </script>
+</body>
+</html>

@@ -1,11 +1,11 @@
 menu "TinyGate OLED"
     config TG_DISPLAY_SDA_GPIO
         int "OLED SDA GPIO"
-        default 20
+        default 4
         range 0 30
     config TG_DISPLAY_SCL_GPIO
         int "OLED SCL GPIO"
-        default 19
+        default 5
         range 0 30
     config TG_DISPLAY_ADDRESS
         int "7-bit address (0: probe 0x3C then 0x3D)"

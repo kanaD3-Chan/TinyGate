@@ -18,7 +18,7 @@ typedef struct {
 } tg_display_config_t;
 
 /* SSD1306 128x64 only. Serialized application-task calls, never ISR/radio callback.
- * Owns an I2C master bus exclusively. Default config from Kconfig: SDA20/SCL19.
+ * Owns an I2C master bus exclusively. Board3 Kconfig defaults: SDA GPIO4, SCL GPIO5.
  * All calls are synchronous; errors propagate; no background task is created. */
 esp_err_t tg_display_init(void);
 esp_err_t tg_display_init_with_config(const tg_display_config_t *config);
@@ -39,6 +39,8 @@ esp_err_t tg_display_flush_page(uint8_t page);
 esp_err_t tg_display_show_status(const char *title, const char *line1, const char *line2);
 esp_err_t tg_display_set_power(bool on);
 esp_err_t tg_display_set_contrast(uint8_t contrast);
+/* ESP_ERR_INVALID_STATE means no handles are held. ESP_FAIL means an SDK
+ * release failed; the owner can retry deinit() for the remaining handles. */
 esp_err_t tg_display_deinit(void);
 #ifdef __cplusplus
 }

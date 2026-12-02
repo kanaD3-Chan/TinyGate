@@ -55,16 +55,23 @@ Rust 包装通过进程级所有权标记防止重复创建，且 Scanner 不可
 
 | 接口 | 说明 |
 | --- | --- |
-| `tg_ble_init` | 启动 Host；成功仅表示启动已提交，需等待 ready |
+| `tg_ble_init` | 检查 Host 任务创建结果，成功后等待 ready |
 | `tg_ble_get_status` | 查询 initialized/ready/scanning、累计丢弃数、最近 Host 错误 |
-| `tg_ble_scan_start` | 有限时扫描；时长 1..INT32_MAX ms；间隔、窗口单位 0.625 ms |
+| `tg_ble_scan_start` | 有限时扫描，时长 `1` 至 `INT32_MAX - 1` ms，间隔和窗口单位为 0.625 ms |
 | `tg_ble_poll_event` | 返回报告、扫描完成或 Host reset；暂无事件返回 ESP_ERR_NOT_FOUND |
-| `tg_ble_scan_stop` | 取消扫描；已停止时返回成功；取消与正常结束均有完成通知 |
-| `tg_ble_deinit` | 在应用任务中阻塞停止 Host、释放 BLE 资源；不销毁共享 NVS |
+| `tg_ble_scan_stop` | 取消当前扫描，已停止时返回成功 |
+| `tg_ble_deinit` | 应用任务停止 Host，确认任务退出后释放 BLE port 和控制器，保留共享 NVS |
 
-其他状态：空指针或参数越界为 ESP_ERR_INVALID_ARG；未就绪、重复初始化、
-扫描中启动等为 ESP_ERR_INVALID_STATE；Host 操作失败为 ESP_FAIL。
-最近的底层错误可从 status 查询；完成/reset 的 reason 是 NimBLE 原始原因码。
+空指针或参数越界返回 `ESP_ERR_INVALID_ARG`，其中 `INT32_MAX` 是 NimBLE 的无限扫描保留值。
+未就绪、重复初始化或扫描中再次启动返回 `ESP_ERR_INVALID_STATE`。扫描 SDK 调用失败返回 `ESP_FAIL`，
+最近的底层扫描或 reset 错误可从 `last_host_error` 查询。普通 GATT 写按连接当前协商的 ATT MTU 限长，
+详见 [BLE Central 写入与事件契约](connectivity-and-rgb.md#ble)。
+
+Host 保留 ESP-IDF 的任务名、栈、核和优先级。创建失败时直接释放已初始化的 port 和控制器，
+清理成功返回 `ESP_ERR_NO_MEM`。停止前等待 SDK 启用 Host，停止成功后等待 Host 退出运行循环并挂起，
+两处等待各有 1 秒上限。等待超时返回 `ESP_ERR_TIMEOUT`，后续 `deinit` 从未完成的阶段继续。
+SDK 的 `nimble_port_stop()` 自身仍为阻塞调用。SDK 初始化、停止或拆除若留下无法确定的状态，
+驱动保留所有权并拒绝复用，直到重启。`deinit` 的 `ESP_ERR_INVALID_STATE` 表示组件已无待清理资源。
 
 扫描配置默认 100 ms 间隔、50 ms 窗口、主动扫描、控制器重复过滤。
 仅支持传统广播，每个报告最大 31 字节。扫描响应作为独立报告保留，
@@ -72,10 +79,13 @@ advertising_type=4（Rust 的 scan_response=true）；不自动拼接广播与�
 地址按 NimBLE 原始顺序保存，显示时反序；地址类型一起传递。
 随机地址不等于稳定设备 ID；扫描报告数量也不等于独立设备数量。
 
-报告缓冲满时丢弃新报告并累计 dropped_reports，不阻塞协议栈。
-完成和 reset 状态单独保存，不占报告缓存；reset 优先读出，完成在旧报告读完后返回。
-开始下一轮前必须消费上一轮事件，避免混淆会话；统计从初始化起累计。
-若长时间未读，多次 reset 会合并为最近一次原因，属于状态通知而非可靠审计日志。
+报告缓冲满时丢弃新报告并累计 `dropped_reports`。每个扫描会话只发布一次完成事件，
+排在该会话的报告之后。手工取消成功或 SDK 返回 `BLE_HS_EALREADY` 时，会补发 `reason=0` 的完成事件，
+如果自然完成已发布则保留它的 SDK 原因码。开始下一轮前须消费上一轮的报告及完成事件。
+
+Host reset 清退旧报告、扫描完成、GATT 链路、队列和在途请求，随后优先发布带 NimBLE 原因码的
+`TG_BLE_EVENT_RESET`。旧 SDK 回调无法更新新会话。累计丢弃数跨 reset 保留，同一次初始化期间持续累计。
+多次未消费的 reset 合并为最近一次。收到 reset 后等待 `ready` 再扫描，GATT 调用方重新连接和发现句柄。
 
 ## 构建与运行
 
@@ -105,6 +115,12 @@ BLE stopped and deinitialized. Reset board to scan again.
 ```
 
 ## 验证
+
+在仓库根目录运行 C 驱动宿主故障注入测试。
+
+```sh
+components/tg_ble/test/run-host-tests.sh
+```
 
 无需硬件的名称解析测试：
 

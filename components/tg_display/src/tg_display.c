@@ -178,12 +178,18 @@ esp_err_t tg_display_deinit(void)
     s_ready = false;
     if (s_device) {
         esp_err_t err = i2c_master_bus_rm_device(s_device);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "I2C device removal failed: %s", esp_err_to_name(err));
+            return ESP_FAIL;
+        }
         s_device = NULL;
     }
     if (s_bus) {
         esp_err_t err = i2c_del_master_bus(s_bus);
-        if (err != ESP_OK) return err;
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "I2C bus deletion failed: %s", esp_err_to_name(err));
+            return ESP_FAIL;
+        }
         s_bus = NULL;
     }
     s_address = 0;

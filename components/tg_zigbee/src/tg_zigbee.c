@@ -1,4 +1,5 @@
 #include "tg_zigbee.h"
+#include "zigbee_state.h"
 #include <string.h>
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
@@ -6,6 +7,7 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_coexist.h"
 #include "esp_zigbee.h"
 #include "ezbee/zha.h"
@@ -18,73 +20,46 @@ enum {
     COORDINATOR_ENDPOINT = 1,
     SDK_LOCK_MS = 20,
     MAX_DISCOVERY_ENDPOINTS = 8,
-    ROUTE_PROOFS = 16,
-    ROUTE_PROOF_MS = 10000,
-    BIND_REQUESTS = 8,
-    BIND_CONTEXT_MS = 30000,
+    TX_WARNING_INTERVAL_MS = 10000,
 };
 
-/* Accessed with the SDK lock held or from an SDK callback. */
-static struct {
-    uint16_t address;
-    uint8_t ieee[8];
-    TickType_t observed_at;
-} s_routes[ROUTE_PROOFS];
-static size_t s_next_route;
+/* The SDK main loop dispatches callbacks under the same Zigbee SDK lock
+ * acquired by lock_ready(). A synchronous callback runs under the submitting
+ * caller's lock. All accesses to s_state and the TX log timer require that
+ * lock. s_lock only protects status and counters. Release it before any SDK,
+ * queue or logging call. */
+static zb_state_t s_state;
+static uint64_t s_next_tx_warning;
 
-typedef struct {
-    tg_zigbee_event_t event;
-    TickType_t submitted_at;
-} bind_context_t;
+_Static_assert(UINTPTR_MAX >= UINT32_MAX, "SDK contexts must hold a 32-bit token");
 
-static bind_context_t s_bind_requests[BIND_REQUESTS];
-
-static bool valid_address(uint16_t address)
+static uint64_t now_ms(void)
 {
-    return address > 0 && address < 0xfff8;
+    return (uint64_t)(esp_timer_get_time() / 1000);
 }
 
-static void remember_route(uint16_t address, const uint8_t ieee[8])
+static esp_err_t state_error(zb_state_result_t result)
 {
-    const uint8_t unknown[8] = {0};
-    const uint8_t broadcast[8] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
-    if (!valid_address(address) || !memcmp(ieee, unknown, 8) || !memcmp(ieee, broadcast, 8)) return;
-
-    size_t slot = s_next_route;
-    for (size_t i = 0; i < ROUTE_PROOFS; ++i) {
-        if (s_routes[i].address == address || memcmp(s_routes[i].ieee, ieee, 8) == 0) {
-            s_routes[i].address = 0;
-            slot = i;
-        }
+    switch (result) {
+    case ZB_STATE_OK: return ESP_OK;
+    case ZB_STATE_UNKNOWN: return ESP_ERR_NOT_FOUND;
+    case ZB_STATE_CONFLICT: return ESP_ERR_INVALID_RESPONSE;
+    case ZB_STATE_FULL: return ESP_ERR_NO_MEM;
+    case ZB_STATE_DUPLICATE:
+    case ZB_STATE_TOKEN_EXHAUSTED: return ESP_ERR_INVALID_STATE;
     }
-    s_routes[slot].address = address;
-    memcpy(s_routes[slot].ieee, ieee, sizeof(s_routes[slot].ieee));
-    s_routes[slot].observed_at = xTaskGetTickCount();
-    s_next_route = (slot + 1) % ROUTE_PROOFS;
+    return ESP_FAIL;
 }
 
 static esp_err_t identity_at(uint16_t address, uint8_t ieee[8])
 {
-    if (!valid_address(address)) return ESP_ERR_NOT_FOUND;
+    if (!zb_valid_address(address)) return ESP_ERR_NOT_FOUND;
+    ezb_extaddr_t sdk_ieee;
+    bool found = ezb_address_extended_by_short(address, &sdk_ieee) == EZB_ERR_NONE;
     ezb_extaddr_t candidate;
-    bool found = ezb_address_extended_by_short(address, &candidate) == EZB_ERR_NONE;
-    TickType_t now = xTaskGetTickCount();
-    /* Check recent announces and ZDO responses even if the SDK has an entry,
-     * since the table may lag behind an address change. */
-    for (size_t i = 0; i < ROUTE_PROOFS; ++i) {
-        if (!s_routes[i].address ||
-            now - s_routes[i].observed_at >= pdMS_TO_TICKS(ROUTE_PROOF_MS)) continue;
-        if (s_routes[i].address == address) {
-            if (found && memcmp(candidate.u8, s_routes[i].ieee, sizeof(candidate.u8))) {
-                return ESP_ERR_INVALID_RESPONSE;
-            }
-            memcpy(candidate.u8, s_routes[i].ieee, sizeof(candidate.u8));
-            found = true;
-        } else if (found && !memcmp(candidate.u8, s_routes[i].ieee, sizeof(candidate.u8))) {
-            return ESP_ERR_INVALID_RESPONSE;
-        }
-    }
-    if (!found) return ESP_ERR_NOT_FOUND;
+    esp_err_t err = state_error(zb_route_identity(&s_state, address, found ? sdk_ieee.u8 : NULL,
+                                                  now_ms(), candidate.u8));
+    if (err != ESP_OK) return err;
 
     uint16_t current_address;
     if (ezb_address_short_by_extended(&candidate, &current_address) == EZB_ERR_NONE &&
@@ -95,25 +70,39 @@ static esp_err_t identity_at(uint16_t address, uint8_t ieee[8])
     return ESP_OK;
 }
 
+static esp_err_t target_identity(uint16_t address, const uint8_t expected[8])
+{
+    uint8_t resolved[8];
+    esp_err_t err = identity_at(address, resolved);
+    if (err == ESP_OK && memcmp(resolved, expected, sizeof(resolved))) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    return err;
+}
+
 static void lookup_ieee(tg_zigbee_event_t *event)
 {
     identity_at(event->short_address, event->ieee_address);
 }
 
-static void emit(tg_zigbee_event_t event)
+static bool emit(tg_zigbee_event_t event)
 {
-    if (xQueueSend(s_events, &event, 0) != pdTRUE) {
-        portENTER_CRITICAL(&s_lock);
-        ++s_status.dropped_events;
-        portEXIT_CRITICAL(&s_lock);
-    }
+    if (xQueueSend(s_events, &event, 0) == pdTRUE) return true;
+    portENTER_CRITICAL(&s_lock);
+    ++s_status.dropped_events;
+    portEXIT_CRITICAL(&s_lock);
+    return false;
+}
+static void record_error(int32_t error)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_status.last_error = error;
+    portEXIT_CRITICAL(&s_lock);
 }
 static void error_event(int error)
 {
     if (!error) return;
-    portENTER_CRITICAL(&s_lock);
-    s_status.last_error = error;
-    portEXIT_CRITICAL(&s_lock);
+    record_error(error);
     emit((tg_zigbee_event_t){.kind=TG_ZB_ERROR, .status=error});
 }
 static void peer_seen(uint16_t address)
@@ -135,40 +124,93 @@ static void network_ready(void)
     emit((tg_zigbee_event_t){.kind=TG_ZB_NETWORK});
 }
 
+static void discovery_error(const char *operation, const char *domain,
+                            uint16_t address, uint8_t endpoint, int32_t status)
+{
+    ESP_LOGW(TAG, "%s %04x ep=%u %s status=%ld", operation, address, endpoint, domain,
+             (long)status);
+    emit((tg_zigbee_event_t){.kind=TG_ZB_ERROR, .short_address=address,
+                             .endpoint=endpoint, .status=status});
+}
+
+static bool discovery_response_ok(const char *operation, uint16_t address, uint8_t endpoint,
+                                  int32_t sdk_error, bool has_response, uint8_t status)
+{
+    if (sdk_error) {
+        discovery_error(operation, "SDK", address, endpoint, sdk_error);
+    } else if (!has_response) {
+        discovery_error(operation, "local", address, endpoint, ESP_ERR_INVALID_RESPONSE);
+    } else if (status) {
+        discovery_error(operation, "ZDO", address, endpoint, status);
+    } else {
+        return true;
+    }
+    return false;
+}
+
 static void descriptor_result(const ezb_zdo_simple_desc_req_result_t *result, void *ctx)
 {
-    uint16_t address = (uint16_t)(uintptr_t)ctx;
-    if (!result || result->error || !result->rsp || result->rsp->status) {
-        emit((tg_zigbee_event_t){.kind=TG_ZB_ERROR, .short_address=address,
-             .status=result ? (result->error ? result->error : ESP_FAIL) : ESP_FAIL});
+    uintptr_t context = (uintptr_t)ctx;
+    uint16_t address = (uint16_t)(context >> 8);
+    uint8_t endpoint = (uint8_t)context;
+    const char *operation = "Simple Descriptor";
+    int32_t error = result ? result->error : 0;
+    const ezb_zdp_simple_desc_rsp_field_t *rsp = result && !error ? result->rsp : NULL;
+    if (!discovery_response_ok(operation, address, endpoint, error, rsp != NULL,
+                               rsp ? rsp->status : 0)) return;
+
+    const ezb_af_simple_desc_t *d = &rsp->desc;
+    unsigned clusters = (unsigned)d->app_input_cluster_count + d->app_output_cluster_count;
+    /* Eight fixed wire bytes, including both cluster counts, plus 2 per ID.
+     * The SDK owns the parsed list and its backing storage. */
+    if (rsp->nwk_addr_of_interest != address || !zb_valid_endpoint(d->ep_id) ||
+        d->ep_id != endpoint || rsp->length < 8 + 2 * clusters ||
+        (clusters && !d->app_cluster_list)) {
+        discovery_error(operation, "local", address, endpoint, ESP_ERR_INVALID_RESPONSE);
         return;
     }
-    const ezb_af_simple_desc_t *d = &result->rsp->desc;
-    for (unsigned i=0; d->app_cluster_list && i<d->app_input_cluster_count; ++i) {
-        tg_zigbee_event_t event = {.kind=TG_ZB_ENDPOINT, .short_address=address,
-            .endpoint=d->ep_id, .profile=d->app_profile_id, .cluster=d->app_cluster_list[i]};
-        lookup_ieee(&event);
+    tg_zigbee_event_t event = {.kind=TG_ZB_ENDPOINT, .short_address=address,
+                               .endpoint=endpoint, .profile=d->app_profile_id};
+    lookup_ieee(&event);
+    for (unsigned i = 0; i < d->app_input_cluster_count; ++i) {
+        event.cluster = d->app_cluster_list[i];
         emit(event);
     }
 }
+
 static void endpoints_result(const ezb_zdo_active_ep_req_result_t *result, void *ctx)
 {
     uint16_t address = (uint16_t)(uintptr_t)ctx;
-    if (!result || result->error || !result->rsp || result->rsp->status) {
-        emit((tg_zigbee_event_t){.kind=TG_ZB_ERROR, .short_address=address,
-             .status=result ? (result->error ? result->error : ESP_FAIL) : ESP_FAIL});
+    const char *operation = "Active Endpoints";
+    int32_t error = result ? result->error : 0;
+    const ezb_zdp_active_ep_rsp_field_t *rsp = result && !error ? result->rsp : NULL;
+    if (!discovery_response_ok(operation, address, 0, error, rsp != NULL,
+                               rsp ? rsp->status : 0)) return;
+    if (rsp->nwk_addr_of_interest != address || (rsp->active_ep_count && !rsp->active_ep_list)) {
+        discovery_error(operation, "local", address, 0, ESP_ERR_INVALID_RESPONSE);
         return;
     }
-    if (result->rsp->active_ep_count > MAX_DISCOVERY_ENDPOINTS) {
-        ESP_LOGW(TAG, "Limiting discovery of %04x to %d endpoints", address, MAX_DISCOVERY_ENDPOINTS);
-    }
-    for (unsigned i=0; result->rsp->active_ep_list && i<result->rsp->active_ep_count && i<MAX_DISCOVERY_ENDPOINTS; ++i) {
+
+    uint8_t endpoints[MAX_DISCOVERY_ENDPOINTS];
+    size_t count = 0;
+    for (unsigned i = 0; i < rsp->active_ep_count; ++i) {
+        uint8_t endpoint = rsp->active_ep_list[i];
+        if (!zb_valid_endpoint(endpoint) || memchr(endpoints, endpoint, count)) continue;
+        if (count == MAX_DISCOVERY_ENDPOINTS) {
+            ESP_LOGW(TAG, "Limiting discovery of %04x to %d endpoints", address, MAX_DISCOVERY_ENDPOINTS);
+            break;
+        }
+        endpoints[count++] = endpoint;
+        uintptr_t context = ((uintptr_t)address << 8) | endpoint;
         ezb_zdo_simple_desc_req_t req = {
-            .dst_nwk_addr=address, .field={.nwk_addr_of_interest=address,
-                .endpoint=result->rsp->active_ep_list[i]},
-            .cb=descriptor_result, .user_ctx=ctx,
+            .dst_nwk_addr=address, .field={.nwk_addr_of_interest=address, .endpoint=endpoint},
+            .cb=descriptor_result, .user_ctx=(void *)context,
         };
-        error_event(ezb_zdo_simple_desc_req(&req));
+        ezb_err_t submitted = ezb_zdo_simple_desc_req(&req);
+        if (submitted) {
+            record_error(submitted);
+            discovery_error("Simple Descriptor submit", "SDK", address, endpoint, submitted);
+        }
     }
 }
 static ezb_err_t discover_locked(uint16_t address)
@@ -180,30 +222,37 @@ static ezb_err_t discover_locked(uint16_t address)
     return ezb_zdo_active_ep_req(&req);
 }
 
+static bool sdk_mapping_conflicts(uint16_t address, const ezb_extaddr_t *ieee)
+{
+    ezb_extaddr_t sdk_ieee;
+    uint16_t sdk_address;
+    return (ezb_address_extended_by_short(address, &sdk_ieee) == EZB_ERR_NONE &&
+            memcmp(sdk_ieee.u8, ieee->u8, sizeof(sdk_ieee.u8))) ||
+           (ezb_address_short_by_extended(ieee, &sdk_address) == EZB_ERR_NONE &&
+            sdk_address != address);
+}
+
 static void identity_result(const ezb_zdo_ieee_addr_req_result_t *result, void *ctx)
 {
-    tg_zigbee_event_t event = {.kind=TG_ZB_IDENTITY, .short_address=(uint16_t)(uintptr_t)ctx};
-    if (!result || !result->rsp) {
-        event.status = result && result->error ? result->error : ESP_FAIL;
+    uint64_t now = now_ms();
+    zb_identity_query_t query;
+    if (!zb_query_take(&s_state, (uint32_t)(uintptr_t)ctx, now, &query)) return;
+
+    tg_zigbee_event_t event = {.kind=TG_ZB_IDENTITY, .short_address=query.address};
+    if (result && result->error) {
+        event.status = result->error;
+    } else if (!result || !result->rsp) {
+        event.status = ESP_FAIL;
+    } else if (result->rsp->status) {
+        event.status = result->rsp->status;
     } else {
-        event.status = result->error ? result->error : result->rsp->status;
-        if (!event.status && result->rsp->nwk_addr_remote_dev != event.short_address) {
+        const ezb_extaddr_t *ieee = &result->rsp->ieee_addr_remote_dev;
+        if (result->rsp->nwk_addr_remote_dev != query.address || !zb_valid_ieee(ieee->u8) ||
+            sdk_mapping_conflicts(query.address, ieee) ||
+            !zb_query_accept(&s_state, &query, ieee->u8, now)) {
             event.status = ESP_ERR_INVALID_RESPONSE;
-        }
-        uint16_t current_address;
-        if (!event.status && ezb_address_short_by_extended(&result->rsp->ieee_addr_remote_dev,
-            &current_address) == EZB_ERR_NONE && current_address != event.short_address) {
-            event.status = ESP_ERR_INVALID_RESPONSE;
-        }
-        uint8_t known[8];
-        esp_err_t previous = identity_at(event.short_address, known);
-        if (!event.status && (previous == ESP_ERR_INVALID_RESPONSE ||
-            (previous == ESP_OK && memcmp(known, result->rsp->ieee_addr_remote_dev.u8, sizeof(known))))) {
-            event.status = ESP_ERR_INVALID_RESPONSE;
-        }
-        if (!event.status) {
-            memcpy(event.ieee_address, result->rsp->ieee_addr_remote_dev.u8, sizeof(event.ieee_address));
-            remember_route(event.short_address, event.ieee_address);
+        } else {
+            memcpy(event.ieee_address, ieee->u8, sizeof(event.ieee_address));
         }
     }
     emit(event);
@@ -239,7 +288,7 @@ static bool app_signal(const ezb_app_signal_t *signal)
         if (!p) break;
         tg_zigbee_event_t event = {.kind=TG_ZB_JOIN, .short_address=p->short_addr};
         memcpy(event.ieee_address, p->device_addr.u8, 8);
-        remember_route(event.short_address, event.ieee_address);
+        zb_route_remember(&s_state, event.short_address, event.ieee_address, now_ms());
         peer_seen(p->short_addr);
         emit(event);
         break;
@@ -249,12 +298,7 @@ static bool app_signal(const ezb_app_signal_t *signal)
         if (!p) break;
         tg_zigbee_event_t event = {.kind=TG_ZB_LEAVE, .short_address=p->short_addr};
         memcpy(event.ieee_address, p->device_addr.u8, 8);
-        for (size_t i = 0; i < ROUTE_PROOFS; ++i) {
-            if (s_routes[i].address == event.short_address &&
-                memcmp(s_routes[i].ieee, event.ieee_address, sizeof(event.ieee_address)) == 0) {
-                s_routes[i].address = 0;
-            }
-        }
+        zb_route_leave(&s_state, event.short_address, event.ieee_address);
         portENTER_CRITICAL(&s_lock);
         if (s_status.peer_address == p->short_addr) s_status.peer_address = 0xffff;
         portEXIT_CRITICAL(&s_lock);
@@ -276,7 +320,11 @@ static tg_zigbee_event_t from_header(uint8_t kind, const ezb_zcl_cmd_hdr_t *h)
         } else if (h->src_addr.addr_mode == EZB_ADDR_MODE_EXT) {
             const ezb_extaddr_t *ieee = &h->src_addr.u.extended_addr;
             memcpy(event.ieee_address, ieee->u8, sizeof(event.ieee_address));
-            ezb_address_short_by_extended(ieee, &event.short_address);
+            uint16_t address;
+            if (ezb_address_short_by_extended(ieee, &address) == EZB_ERR_NONE &&
+                zb_valid_address(address) && target_identity(address, ieee->u8) == ESP_OK) {
+                event.short_address = address;
+            }
         }
         event.endpoint=h->src_ep;
         event.cluster=h->cluster_id;
@@ -304,7 +352,7 @@ static void attribute_event(const ezb_zcl_cmd_hdr_t *h, uint16_t attribute,
             memcpy(event.value, value, event.value_len);
         }
     }
-    if (valid_address(event.short_address)) peer_seen(event.short_address);
+    if (zb_valid_address(event.short_address)) peer_seen(event.short_address);
     emit(event);
 }
 static void zcl_action(ezb_zcl_core_action_callback_id_t id, void *message)
@@ -335,10 +383,31 @@ static void zcl_action(ezb_zcl_core_action_callback_id_t id, void *message)
 }
 static void tx_confirm(ezb_af_user_cnf_t *cnf, void *ctx)
 {
+    uint32_t id = (uint32_t)(uintptr_t)ctx;
+    bool has_short = cnf && cnf->dst_addr.addr_mode == EZB_ADDR_MODE_SHORT;
+    uint16_t address = has_short ? cnf->dst_addr.u.short_addr : 0xffff;
+    if (!has_short || !zb_valid_address(address) || !zb_valid_endpoint(cnf->dst_ep)) {
+        uint64_t now = now_ms();
+        if (now >= s_next_tx_warning) {
+            s_next_tx_warning = now + TX_WARNING_INTERVAL_MS;
+            if (cnf) {
+                ESP_LOGW(TAG, "TX confirm req=%lu mode=%u dst=%04x ep=%u cluster=%04x tsn=%u status=%u",
+                         (unsigned long)id, cnf->dst_addr.addr_mode, address, cnf->dst_ep,
+                         cnf->cluster_id, cnf->tsn, cnf->status);
+            } else {
+                ESP_LOGW(TAG, "Missing TX confirm req=%lu", (unsigned long)id);
+            }
+        }
+    }
     if (!cnf) return;
-    emit((tg_zigbee_event_t){.kind=TG_ZB_TX_CONFIRM, .request_id=(uint32_t)(uintptr_t)ctx,
-        .short_address=cnf->dst_addr.u.short_addr, .endpoint=cnf->dst_ep,
-        .cluster=cnf->cluster_id, .tsn=cnf->tsn, .status=cnf->status});
+
+    tg_zigbee_event_t event = {.kind=TG_ZB_TX_CONFIRM, .request_id=id,
+        .short_address=address, .endpoint=cnf->dst_ep, .profile=cnf->profile_id,
+        .cluster=cnf->cluster_id, .tsn=cnf->tsn, .status=cnf->status};
+    if (cnf->dst_addr.addr_mode == EZB_ADDR_MODE_EXT) {
+        memcpy(event.ieee_address, cnf->dst_addr.u.extended_addr.u8, sizeof(event.ieee_address));
+    }
+    emit(event);
 }
 
 static void stack_task(void *arg)
@@ -389,9 +458,15 @@ esp_err_t tg_zigbee_init(void)
     if (err) return err; /* Never erase settings implicitly. */
     s_events=xQueueCreate(32,sizeof(tg_zigbee_event_t));
     if (!s_events) return ESP_ERR_NO_MEM;
+    portENTER_CRITICAL(&s_lock);
     s_status=(tg_zigbee_status_t){.started=true,.peer_address=0xffff};
+    portEXIT_CRITICAL(&s_lock);
     if (xTaskCreate(stack_task,"tg_zigbee",6144,NULL,5,NULL) != pdPASS) {
-        vQueueDelete(s_events); s_events=NULL; s_status.started=false;
+        vQueueDelete(s_events);
+        s_events=NULL;
+        portENTER_CRITICAL(&s_lock);
+        s_status.started=false;
+        portEXIT_CRITICAL(&s_lock);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -408,11 +483,23 @@ esp_err_t tg_zigbee_poll_event(tg_zigbee_event_t *event)
     if (!s_events) return ESP_ERR_INVALID_STATE;
     return xQueueReceive(s_events,event,0) == pdTRUE ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
+static bool is_ready(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    bool ready = s_status.ready;
+    portEXIT_CRITICAL(&s_lock);
+    return ready;
+}
+
 static esp_err_t lock_ready(void)
 {
-    tg_zigbee_status_t status; tg_zigbee_get_status(&status);
-    if (!status.ready) return ESP_ERR_INVALID_STATE;
-    return esp_zigbee_lock_acquire(pdMS_TO_TICKS(SDK_LOCK_MS)) ? ESP_OK : ESP_ERR_TIMEOUT;
+    if (!is_ready()) return ESP_ERR_INVALID_STATE;
+    if (!esp_zigbee_lock_acquire(pdMS_TO_TICKS(SDK_LOCK_MS))) return ESP_ERR_TIMEOUT;
+    if (!is_ready()) {
+        esp_zigbee_lock_release();
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
 }
 esp_err_t tg_zigbee_permit_join(uint8_t seconds)
 {
@@ -423,7 +510,7 @@ esp_err_t tg_zigbee_permit_join(uint8_t seconds)
 }
 esp_err_t tg_zigbee_discover(uint16_t address)
 {
-    if (!valid_address(address)) return ESP_ERR_INVALID_ARG;
+    if (!zb_valid_address(address)) return ESP_ERR_INVALID_ARG;
     esp_err_t err=lock_ready(); if (err) return err;
     err=esp_zigbee_err_to_esp(discover_locked(address));
     esp_zigbee_lock_release(); return err;
@@ -431,21 +518,24 @@ esp_err_t tg_zigbee_discover(uint16_t address)
 
 esp_err_t tg_zigbee_resolve(uint16_t address)
 {
-    if (!valid_address(address)) return ESP_ERR_INVALID_ARG;
+    if (!zb_valid_address(address)) return ESP_ERR_INVALID_ARG;
     esp_err_t err = lock_ready();
     if (err) return err;
     tg_zigbee_event_t event = {.kind=TG_ZB_IDENTITY, .short_address=address};
-    lookup_ieee(&event);
-    const uint8_t unknown[8] = {0};
-    if (memcmp(event.ieee_address, unknown, sizeof(unknown))) {
-        emit(event);
+    if (identity_at(address, event.ieee_address) == ESP_OK) {
+        err = emit(event) ? ESP_OK : ESP_ERR_NO_MEM;
     } else {
-        ezb_zdo_ieee_addr_req_t req = {
-            .dst_nwk_addr=address,
-            .field={.nwk_addr_of_interest=address, .request_type=ZDO_ADDR_REQUEST_TYPE_SINGLE_DEVICE},
-            .cb=identity_result, .user_ctx=(void *)(uintptr_t)address,
-        };
-        err = esp_zigbee_err_to_esp(ezb_zdo_ieee_addr_req(&req));
+        uint32_t token;
+        err = state_error(zb_query_begin(&s_state, address, now_ms(), &token));
+        if (err == ESP_OK) {
+            ezb_zdo_ieee_addr_req_t req = {
+                .dst_nwk_addr=address,
+                .field={.nwk_addr_of_interest=address, .request_type=ZDO_ADDR_REQUEST_TYPE_SINGLE_DEVICE},
+                .cb=identity_result, .user_ctx=(void *)(uintptr_t)token,
+            };
+            err = esp_zigbee_err_to_esp(ezb_zdo_ieee_addr_req(&req));
+            if (err != ESP_OK) zb_query_take(&s_state, token, now_ms(), NULL);
+        }
     }
     esp_zigbee_lock_release();
     return err;
@@ -453,17 +543,30 @@ esp_err_t tg_zigbee_resolve(uint16_t address)
 
 static bool valid_target(uint16_t address,uint8_t ep,uint32_t id)
 {
-    return valid_address(address) && ep && ep <= 240 && id;
+    return zb_valid_address(address) && zb_valid_endpoint(ep) && id;
 }
 
 esp_err_t tg_zigbee_address_for(const uint8_t ieee_address[8], uint16_t *address)
 {
-    if (!ieee_address || !address) return ESP_ERR_INVALID_ARG;
+    if (!ieee_address || !address || !zb_valid_ieee(ieee_address)) return ESP_ERR_INVALID_ARG;
     esp_err_t err = lock_ready();
     if (err) return err;
+
     ezb_extaddr_t ieee;
     memcpy(ieee.u8, ieee_address, sizeof(ieee.u8));
-    err = esp_zigbee_err_to_esp(ezb_address_short_by_extended(&ieee, address));
+    uint16_t candidate;
+    err = esp_zigbee_err_to_esp(ezb_address_short_by_extended(&ieee, &candidate));
+    if (err == ESP_OK) {
+        ezb_extaddr_t reverse;
+        if (!zb_valid_address(candidate) ||
+            ezb_address_extended_by_short(candidate, &reverse) != EZB_ERR_NONE ||
+            memcmp(reverse.u8, ieee.u8, sizeof(ieee.u8))) {
+            err = ESP_ERR_INVALID_RESPONSE;
+        } else {
+            err = state_error(zb_route_identity(&s_state, candidate, reverse.u8, now_ms(), ieee.u8));
+        }
+        if (err == ESP_OK) *address = candidate;
+    }
     esp_zigbee_lock_release();
     return err;
 }
@@ -487,11 +590,7 @@ esp_err_t tg_zigbee_send_onoff(uint16_t address,const uint8_t ieee_address[8],
 {
     if (!valid_target(address,ep,id) || !ieee_address || command > 2) return ESP_ERR_INVALID_ARG;
     esp_err_t err=lock_ready(); if (err) return err;
-    uint8_t resolved[8];
-    err = identity_at(address, resolved);
-    if (err == ESP_OK && memcmp(resolved, ieee_address, sizeof(resolved))) {
-        err = ESP_ERR_INVALID_RESPONSE;
-    }
+    err = target_identity(address, ieee_address);
     if (err != ESP_OK) {
         esp_zigbee_lock_release();
         return err;
@@ -507,22 +606,19 @@ esp_err_t tg_zigbee_send_onoff(uint16_t address,const uint8_t ieee_address[8],
 
 static void bind_result(const ezb_zdp_bind_req_result_t *result, void *ctx)
 {
-    uint32_t id = (uint32_t)(uintptr_t)ctx;
-    for (size_t i = 0; i < BIND_REQUESTS; ++i) {
-        bind_context_t *slot = &s_bind_requests[i];
-        if (slot->event.request_id != id) continue;
+    zb_bind_target_t target;
+    if (!zb_bind_take(&s_state, (uint32_t)(uintptr_t)ctx, now_ms(), &target)) return;
 
-        tg_zigbee_event_t event = slot->event;
-        slot->event.request_id = 0;
-        event.status = ESP_FAIL;
-        if (result && result->error) {
-            event.status = result->error;
-        } else if (result && result->rsp) {
-            event.status = result->rsp->status;
-        }
-        emit(event);
-        return;
+    tg_zigbee_event_t event = {.kind=TG_ZB_BIND, .request_id=target.request_id,
+        .short_address=target.address, .endpoint=target.endpoint, .cluster=target.cluster,
+        .status=ESP_FAIL};
+    memcpy(event.ieee_address, target.ieee, sizeof(event.ieee_address));
+    if (result && result->error) {
+        event.status = result->error;
+    } else if (result && result->rsp) {
+        event.status = result->rsp->status;
     }
+    emit(event);
 }
 
 esp_err_t tg_zigbee_bind(uint16_t address,const uint8_t ieee_address[8],uint8_t ep,uint16_t cluster,uint32_t id)
@@ -531,38 +627,28 @@ esp_err_t tg_zigbee_bind(uint16_t address,const uint8_t ieee_address[8],uint8_t 
     esp_err_t err = lock_ready();
     if (err) return err;
 
-    TickType_t now = xTaskGetTickCount();
-    bind_context_t *slot = NULL;
-    for (size_t i = 0; i < BIND_REQUESTS; ++i) {
-        bind_context_t *candidate = &s_bind_requests[i];
-        if (now - candidate->submitted_at >= pdMS_TO_TICKS(BIND_CONTEXT_MS)) {
-            candidate->event.request_id = 0;
-        }
-        if (candidate->event.request_id == id) {
-            esp_zigbee_lock_release();
-            return ESP_ERR_INVALID_STATE;
-        }
-        if (!candidate->event.request_id && !slot) slot = candidate;
+    err = target_identity(address, ieee_address);
+    uint32_t token;
+    if (err == ESP_OK) {
+        zb_bind_target_t target = {.request_id=id, .address=address, .endpoint=ep, .cluster=cluster};
+        memcpy(target.ieee, ieee_address, sizeof(target.ieee));
+        err = state_error(zb_bind_begin(&s_state, &target, now_ms(), &token));
     }
-    if (!slot) {
+    if (err != ESP_OK) {
         esp_zigbee_lock_release();
-        return ESP_ERR_NO_MEM;
+        return err;
     }
 
-    slot->event = (tg_zigbee_event_t){.kind=TG_ZB_BIND, .request_id=id,
-        .short_address=address, .endpoint=ep, .cluster=cluster};
-    memcpy(slot->event.ieee_address, ieee_address, sizeof(slot->event.ieee_address));
-    slot->submitted_at = now;
     ezb_zdo_bind_req_t req = {
         .dst_nwk_addr=address,
         .field={.src_ep=ep, .cluster_id=cluster,
             .dst_addr_mode=EZB_ADDR_MODE_EXT, .dst_ep=COORDINATOR_ENDPOINT},
-        .cb=bind_result, .user_ctx=(void *)(uintptr_t)id,
+        .cb=bind_result, .user_ctx=(void *)(uintptr_t)token,
     };
     memcpy(req.field.src_addr.u8, ieee_address, sizeof(req.field.src_addr.u8));
     ezb_nwk_get_extended_address(&req.field.dst_addr.extended_addr);
     err = esp_zigbee_err_to_esp(ezb_zdo_bind_req(&req));
-    if (err != ESP_OK) slot->event.request_id = 0;
+    if (err != ESP_OK) zb_bind_take(&s_state, token, now_ms(), NULL);
     esp_zigbee_lock_release();
     return err;
 }
