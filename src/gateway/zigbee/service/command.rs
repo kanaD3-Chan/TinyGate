@@ -5,7 +5,7 @@ use super::pending::{Op, Pending, Receipt};
 use super::{ATTRIBUTE_VALUE, DISCOVERY_RETRY, ROUTE_RETRY, SEND_RETRY, Service};
 use crate::drivers::radio::zigbee_event::{Event, OnOffError, Radio, Target};
 use crate::gateway::command::{Failure, Outcome, Store, Work, utc_now};
-use crate::gateway::model::{Property, Value};
+use crate::gateway::model::{POWER, Value};
 use embassy_time::Instant;
 use log::warn;
 
@@ -324,7 +324,7 @@ impl<S: Store> Service<S> {
             Receipt::Attribute(attribute) => {
                 let expected = self.command.as_ref().map(|command| command.work.command.on);
                 let outcome = match (expected, decode(&attribute)) {
-                    (Some(on), Some((Property::Power, Value::Bool(actual)))) if on == actual => {
+                    (Some(on), Some((POWER, Value::Bool(actual)))) if on == actual => {
                         Outcome::Succeeded
                     }
                     _ => Outcome::Failed(Failure::ExecutionUncertain),

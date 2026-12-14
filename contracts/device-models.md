@@ -12,7 +12,12 @@
 | --- | --- | --- | --- | --- |
 | BLE 执行模拟器 | `1` | `power` | boolean，无单位 | `set_power`，参数仅 `power: boolean` |
 | Zigbee 温度传感器 | 按实际 Endpoint | `temperature` | number，`degC` | 无 |
+| Zigbee 湿度传感器 | 按实际 Endpoint | `humidity` | number，`%RH` | 无 |
 | Zigbee 光照传感器 | 按实际 Endpoint | `illuminance` | number，`lux` | 无 |
+
+Zigbee 属性名与单位由网关按设备加入后发现的端点/标准簇（Active Endpoints +
+Simple Descriptor）查标准簇注册表映射得到；温度按 0.01 °C、湿度按 0.01 %RH 的
+原始 `MeasuredValue` 换算。
 
 光照属性的编码固定为 `MeasuredValue = 400 × 相对亮度百分比 + 1`：0–100% 线性映射到
 1–10000 lx 的对数区间，`lux = 10^((MeasuredValue-1)/10000)`。它是两点定标得到的

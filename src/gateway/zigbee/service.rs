@@ -48,18 +48,11 @@ const MAX_PEERS: usize = 16;
 const MAX_ENDPOINTS_PER_PEER: usize = 16;
 pub(super) const EVENTS_PER_TICK: usize = 16;
 
-// Zigbee HA profile and the attributes this gateway understands.
+// Zigbee HA profile and the attributes this gateway understands. The
+// cluster -> property mapping lives in `service/decode.rs` (the registry).
 const PROFILE_HA: u16 = 0x0104;
-const CLUSTER_TEMPERATURE: u16 = 0x0402;
-const CLUSTER_ILLUMINANCE: u16 = 0x0400;
 const CLUSTER_ONOFF: u16 = 0x0006;
 const ATTRIBUTE_VALUE: u16 = 0x0000;
-const ZCL_BOOLEAN: u8 = 0x10;
-const ZCL_INT16: u8 = 0x29;
-const ZCL_UINT16: u8 = 0x21;
-const TEMPERATURE_CHANGE: [u8; 2] = 50i16.to_le_bytes();
-// Two points of the node's 0..=100 scale; the node encodes 4 units per point.
-const ILLUMINANCE_CHANGE: [u8; 2] = 8u16.to_le_bytes();
 const REPORT_INTERVAL_S: u16 = 60;
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(REPORT_INTERVAL_S as u64 * 3);
 const POLL_INTERVAL: Duration = Duration::from_secs(REPORT_INTERVAL_S as u64);

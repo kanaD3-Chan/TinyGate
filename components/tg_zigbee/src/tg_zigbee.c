@@ -443,6 +443,9 @@ static void stack_task(void *arg)
     ezb_zcl_cluster_desc_t illuminance=ezb_zcl_illuminance_measurement_create_cluster_desc(NULL,EZB_ZCL_CLUSTER_CLIENT);
     if (!illuminance) { err=ESP_ERR_NO_MEM; goto fail; }
     if ((err=esp_zigbee_err_to_esp(ezb_af_endpoint_add_cluster_desc(endpoint,illuminance)))) goto fail;
+    ezb_zcl_cluster_desc_t humidity=ezb_zcl_rel_humidity_measurement_create_cluster_desc(NULL,EZB_ZCL_CLUSTER_CLIENT);
+    if (!humidity) { err=ESP_ERR_NO_MEM; goto fail; }
+    if ((err=esp_zigbee_err_to_esp(ezb_af_endpoint_add_cluster_desc(endpoint,humidity)))) goto fail;
     if ((err=esp_zigbee_err_to_esp(ezb_af_device_add_endpoint_desc(device,endpoint)))) goto fail;
     if ((err=esp_zigbee_err_to_esp(ezb_af_device_desc_register(device)))) goto fail;
     ezb_zcl_core_action_handler_register(zcl_action);

@@ -42,25 +42,44 @@ impl std::str::FromStr for DeviceId {
     }
 }
 
-/// Known observable properties (contracts: `temperature` degC, `power` bool,
-/// `illuminance` lux).
+/// A discovered sensor property: contract field name, unit and OLED labels.
+///
+/// Properties are data supplied by the standard-cluster registry in
+/// `gateway::zigbee::service::decode`, so adding a sensor type does not add a
+/// code branch here. Names and units are what the contract publishes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Property {
-    Temperature,
-    Power,
-    Illuminance,
+pub struct Property {
+    pub name: &'static str,
+    pub unit: &'static str,
+    pub label: &'static str,
+    pub display_unit: &'static str,
 }
 
 impl Property {
-    /// Contract field name (`snake_case`, stable).
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Temperature => "temperature",
-            Self::Power => "power",
-            Self::Illuminance => "illuminance",
+    pub const fn new(
+        name: &'static str,
+        unit: &'static str,
+        label: &'static str,
+        display_unit: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            unit,
+            label,
+            display_unit,
         }
     }
+
+    /// Contract field name (`snake_case`, stable).
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
 }
+
+pub const TEMPERATURE: Property = Property::new("temperature", "degC", "TEMP", " C");
+pub const HUMIDITY: Property = Property::new("humidity", "%RH", "RH", " %RH");
+pub const ILLUMINANCE: Property = Property::new("illuminance", "lux", "LUX", " lx");
+pub const POWER: Property = Property::new("power", "", "PWR", "");
 
 /// A property value; contracts allow `boolean|number|string`, never null.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,10 +113,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn property_names_match_the_contract() {
-        assert_eq!(Property::Temperature.name(), "temperature");
-        assert_eq!(Property::Power.name(), "power");
-        assert_eq!(Property::Illuminance.name(), "illuminance");
+    fn property_metadata_matches_the_contract() {
+        assert_eq!(TEMPERATURE.name(), "temperature");
+        assert_eq!(TEMPERATURE.unit, "degC");
+        assert_eq!(HUMIDITY.name(), "humidity");
+        assert_eq!(HUMIDITY.unit, "%RH");
+        assert_eq!(ILLUMINANCE.unit, "lux");
+        assert_eq!(POWER.unit, "");
     }
 
     #[test]

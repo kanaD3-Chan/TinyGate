@@ -78,7 +78,7 @@ pub mod nvs {
 mod tests {
     use super::*;
     use crate::command::{Failure, Outcome, SetPower, Store, Work};
-    use crate::model::{DeviceId, Property, Value};
+    use crate::model::{DeviceId, HUMIDITY, ILLUMINANCE, POWER, TEMPERATURE, Value};
     use crate::service::Service;
     use crate::service::decode::{decode, reporting, supported};
     use crate::service::peer::Phase;
@@ -390,21 +390,25 @@ mod tests {
         assert_eq!(
             decode(&temperature),
             Some((
-                crate::model::Property::Temperature,
+                TEMPERATURE,
                 crate::model::Value::Number(-12.5)
             ))
         );
         assert_eq!(
             decode(&power),
             Some((
-                crate::model::Property::Power,
+                POWER,
                 crate::model::Value::Bool(true)
             ))
         );
         assert_eq!(decode(&Attribute { status: 1, ..power }), None);
         assert_eq!(decode(&raw(0x0006, 0x10, &[2])), None);
         assert_eq!(decode(&raw(0x0402, 0x29, &i16::MIN.to_le_bytes())), None);
-        assert_eq!(decode(&raw(0x0405, 0x21, &5000u16.to_le_bytes())), None);
+        assert_eq!(
+            decode(&raw(0x0405, 0x21, &5000u16.to_le_bytes())),
+            Some((HUMIDITY, Value::Number(50.0)))
+        );
+        assert_eq!(decode(&raw(0x0405, 0x21, &u16::MAX.to_le_bytes())), None);
     }
 
     #[test]
@@ -567,11 +571,11 @@ mod tests {
         // 0x0400 MeasuredValue: lux = 10^((measured - 1) / 10000).
         assert_eq!(
             decode(&raw(0x0400, 0x21, &1u16.to_le_bytes())),
-            Some((Property::Illuminance, Value::Number(1.0)))
+            Some((ILLUMINANCE, Value::Number(1.0)))
         );
         assert_eq!(
             decode(&raw(0x0400, 0x21, &10001u16.to_le_bytes())),
-            Some((Property::Illuminance, Value::Number(10.0)))
+            Some((ILLUMINANCE, Value::Number(10.0)))
         );
         // 0x0000 and 0xFFFF are reserved as "invalid".
         assert!(decode(&raw(0x0400, 0x21, &0u16.to_le_bytes())).is_none());
@@ -603,5 +607,22 @@ mod tests {
         let endpoints = &service.peers[&device].endpoints;
         assert_eq!(endpoints.len(), 1);
         assert_eq!(endpoints[0].target.cluster, 0x0400);
+    }
+
+    #[test]
+    fn humidity_attribute_decodes_to_percent_rh_and_registers_reporting() {
+        // Relative Humidity Measurement 0x0405: uint16 in 0.01 %RH.
+        assert_eq!(
+            decode(&raw(0x0405, 0x21, &4800u16.to_le_bytes())),
+            Some((HUMIDITY, Value::Number(48.0)))
+        );
+        // 0xFFFF is the ZCL "invalid" value and 0x29 is the wrong type.
+        assert!(decode(&raw(0x0405, 0x21, &u16::MAX.to_le_bytes())).is_none());
+        assert!(decode(&raw(0x0405, 0x29, &4800u16.to_le_bytes())).is_none());
+
+        assert!(supported(0x0405));
+        let reporting = reporting(0x0405);
+        assert_eq!(reporting.value_type, 0x21);
+        assert_eq!(reporting.change, 100u16.to_le_bytes());
     }
 }

@@ -5,7 +5,7 @@
 //! status pair. `ViewState` is pure text; only `Ui` touches the panel.
 use crate::drivers::board::display::Display;
 use crate::gateway::bus::{self, UiSnapshot};
-use crate::gateway::model::{Property, Value};
+use crate::gateway::model::Value;
 use anyhow::Result;
 use embassy_time::{Duration, Instant, Ticker};
 use log::{info, warn};
@@ -130,12 +130,12 @@ impl ViewState {
         self.zigbee_ready = snapshot.zigbee_ready;
         self.peer = snapshot.peer;
         self.latest = snapshot.latest.map(|(property, value)| {
-            let (label, unit) = match property {
-                Property::Temperature => ("TEMP", " C"),
-                Property::Power => ("PWR", ""),
-                Property::Illuminance => ("LUX", " lx"),
-            };
-            format!("{label} {}{unit}", render_value(&value))
+            format!(
+                "{} {}{}",
+                property.label,
+                render_value(&value),
+                property.display_unit
+            )
         });
     }
 
@@ -239,7 +239,7 @@ mod tests {
         state.apply(UiSnapshot {
             zigbee_ready: true,
             peer: Some((0x1234, true)),
-            latest: Some((Property::Temperature, Value::Number(25.5))),
+            latest: Some((crate::gateway::model::TEMPERATURE, Value::Number(25.5))),
         });
         let (links, line1, line2) = state.lines();
         assert!(links.zigbee);

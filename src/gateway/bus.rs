@@ -74,13 +74,16 @@ mod tests {
             publish(GatewayEvent::Property {
                 device,
                 endpoint: 1,
-                property: Property::Temperature,
+                property: crate::gateway::model::TEMPERATURE,
                 value: Value::Number(index as f32),
             });
         }
         assert_eq!(
             ui_snapshot().latest,
-            Some((Property::Temperature, Value::Number((CAPACITY + 1) as f32)))
+            Some((
+                crate::gateway::model::TEMPERATURE,
+                Value::Number((CAPACITY + 1) as f32)
+            ))
         );
         assert!(uplink_dropped().wrapping_sub(before) >= 2);
         assert!(matches!(
