@@ -78,9 +78,9 @@ pub mod nvs {
 mod tests {
     use super::*;
     use crate::command::{Failure, Outcome, SetPower, Store, Work};
-    use crate::model::DeviceId;
+    use crate::model::{DeviceId, Property, Value};
     use crate::service::Service;
-    use crate::service::decode::decode;
+    use crate::service::decode::{decode, reporting, supported};
     use crate::service::peer::Phase;
     use crate::service::pending::{Op, Pending, Receipt};
     use crate::zigbee_event::{
@@ -558,5 +558,50 @@ mod tests {
             status: 0,
         });
         assert_eq!(service.peers[&device].endpoints[0].phase, Phase::Subscribed);
+    }
+
+    #[test]
+    fn illuminance_attribute_decodes_to_lux_and_sets_up_the_ep() {
+        let _lock = bus::TEST_LOCK.lock().unwrap();
+
+        // 0x0400 MeasuredValue: lux = 10^((measured - 1) / 10000).
+        assert_eq!(
+            decode(&raw(0x0400, 0x21, &1u16.to_le_bytes())),
+            Some((Property::Illuminance, Value::Number(1.0)))
+        );
+        assert_eq!(
+            decode(&raw(0x0400, 0x21, &10001u16.to_le_bytes())),
+            Some((Property::Illuminance, Value::Number(10.0)))
+        );
+        // 0x0000 and 0xFFFF are reserved as "invalid".
+        assert!(decode(&raw(0x0400, 0x21, &0u16.to_le_bytes())).is_none());
+        assert!(decode(&raw(0x0400, 0x21, &u16::MAX.to_le_bytes())).is_none());
+        // An int16 payload on the illuminance cluster is not a measurement.
+        assert!(decode(&raw(0x0400, 0x29, &1u16.to_le_bytes())).is_none());
+
+        assert!(supported(0x0400));
+        let reporting = reporting(0x0400);
+        assert_eq!(reporting.value_type, 0x21);
+        assert_eq!(reporting.change, 8u16.to_le_bytes());
+
+        // A reporting endpoint on 0x0400 must enter the setup pipeline, unlike
+        // clusters the gateway has no semantics for.
+        let mut radio = FakeRadio::default();
+        let mut service = Service::new(MemoryStore::default());
+        service.status(HEALTHY, &mut radio);
+        let light = Target {
+            cluster: 0x0400,
+            ..TARGET
+        };
+        add_node(&mut service, light, IEEE);
+        let unknown = Target {
+            cluster: 0x0b05,
+            ..TARGET
+        };
+        add_node(&mut service, unknown, IEEE);
+        let device = DeviceId::from_ieee(IEEE).unwrap();
+        let endpoints = &service.peers[&device].endpoints;
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].target.cluster, 0x0400);
     }
 }
