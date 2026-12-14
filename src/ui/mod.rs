@@ -96,14 +96,17 @@ impl Ui {
     }
 
     /// Top bar plus the standard status pair. `time` is right-aligned.
-    pub fn draw(&mut self, links: Links, time: &str, line1: &str, line2: &str) -> Result<()> {
+    pub fn draw(&mut self, links: Links, time: &str, peer: &str, metrics: &[String]) -> Result<()> {
         let wifi = if links.wifi { Icon::WIFI } else { Icon::WARN };
         let ble = if links.ble { Icon::BLE } else { Icon::WARN };
         let zigbee = if links.zigbee { Icon::ZB } else { Icon::WARN };
         let width = WIDTH - 6;
         self.row(0, &format!("{wifi}{ble}{zigbee}{time:>width$}"))?;
-        self.row(2, line1)?;
-        self.row(4, line2)
+        self.row(2, peer)?;
+        for (index, line) in metrics.iter().take(bus::LATEST_SLOTS).enumerate() {
+            self.row(4 + index as u8, line)?;
+        }
+        Ok(())
     }
 
     fn row(&mut self, row: u8, text: &str) -> Result<()> {
@@ -122,25 +125,27 @@ struct ViewState {
     ble_ready: bool,
     wifi_ready: bool,
     peer: Option<(u16, bool)>,
-    latest: Option<String>,
+    latest: [Option<String>; bus::LATEST_SLOTS],
 }
 
 impl ViewState {
     fn apply(&mut self, snapshot: UiSnapshot) {
         self.zigbee_ready = snapshot.zigbee_ready;
         self.peer = snapshot.peer;
-        self.latest = snapshot.latest.map(|(property, value)| {
-            format!(
-                "{} {}{}",
-                property.label,
-                render_value(&value),
-                property.display_unit
-            )
+        self.latest = snapshot.latest.map(|entry| {
+            entry.map(|(property, value)| {
+                format!(
+                    "{} {}{}",
+                    property.label,
+                    render_value(&value),
+                    property.display_unit
+                )
+            })
         });
     }
 
     /// Pure status-page text. `Ui` only applies it to the panel.
-    fn lines(&self) -> (Links, String, String) {
+    fn lines(&self) -> (Links, String, [String; bus::LATEST_SLOTS]) {
         let links = Links {
             wifi: self.wifi_ready,
             ble: self.ble_ready,
@@ -152,8 +157,8 @@ impl ViewState {
             None if self.zigbee_ready => "ZB READY NO DEV".to_string(),
             None => "ZB OFFLINE".to_string(),
         };
-        let line2 = self.latest.clone().unwrap_or_else(|| "NO DATA".to_string());
-        (links, line1, line2)
+        let metrics = std::array::from_fn(|index| self.latest[index].clone().unwrap_or_default());
+        (links, line1, metrics)
     }
 }
 
@@ -239,11 +244,18 @@ mod tests {
         state.apply(UiSnapshot {
             zigbee_ready: true,
             peer: Some((0x1234, true)),
-            latest: Some((crate::gateway::model::TEMPERATURE, Value::Number(25.5))),
+            latest: [
+                Some((crate::gateway::model::TEMPERATURE, Value::Number(25.5))),
+                Some((crate::gateway::model::HUMIDITY, Value::Number(48.0))),
+                None,
+                None,
+            ],
         });
         let (links, line1, line2) = state.lines();
         assert!(links.zigbee);
         assert_eq!(line1, "PEER 0X1234 UP");
-        assert_eq!(line2, "TEMP 25.50 C");
+        assert_eq!(line2[0], "TEMP 25.50 C");
+        assert_eq!(line2[1], "RH 48.00 %RH");
+        assert_eq!(line2[2], "");
     }
 }

@@ -7,19 +7,33 @@ use embassy_sync::channel::{Channel, Receiver};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const CAPACITY: usize = 32;
+/// Number of per-property readouts the UI can show at once (rows 4..=7).
+pub const LATEST_SLOTS: usize = 4;
 pub type UplinkReceiver = Receiver<'static, CriticalSectionRawMutex, GatewayEvent, CAPACITY>;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct UiSnapshot {
     pub zigbee_ready: bool,
     pub peer: Option<(u16, bool)>,
-    pub latest: Option<(Property, Value)>,
+    /// Latest value per property; one OLED row each so several sensors can be
+    /// visible at the same time instead of overwriting a single line.
+    pub latest: [Option<(Property, Value)>; LATEST_SLOTS],
+}
+
+impl Default for UiSnapshot {
+    fn default() -> Self {
+        Self {
+            zigbee_ready: false,
+            peer: None,
+            latest: [None; LATEST_SLOTS],
+        }
+    }
 }
 
 static UI: Mutex<CriticalSectionRawMutex, Cell<UiSnapshot>> = Mutex::new(Cell::new(UiSnapshot {
     zigbee_ready: false,
     peer: None,
-    latest: None,
+    latest: [None; LATEST_SLOTS],
 }));
 static UPLINK: Channel<CriticalSectionRawMutex, GatewayEvent, CAPACITY> = Channel::new();
 static UPLINK_DROPPED: AtomicU32 = AtomicU32::new(0);
@@ -37,7 +51,23 @@ pub(crate) fn publish(event: GatewayEvent) {
             } => state.peer = Some((address, online)),
             GatewayEvent::Property {
                 property, value, ..
-            } => state.latest = Some((property, value)),
+            } => {
+                let slot = state.latest.iter().position(|entry| {
+                    entry.is_some_and(|(known, _)| known.name() == property.name())
+                });
+                let index = match slot {
+                    Some(index) => index,
+                    None => match state.latest.iter().position(|entry| entry.is_none()) {
+                        Some(index) => index,
+                        None => {
+                            // All slots taken: drop the oldest readout.
+                            state.latest.rotate_left(1);
+                            LATEST_SLOTS - 1
+                        }
+                    },
+                };
+                state.latest[index] = Some((property, value));
+            }
         }
         snapshot.set(state);
     });
@@ -79,7 +109,7 @@ mod tests {
             });
         }
         assert_eq!(
-            ui_snapshot().latest,
+            ui_snapshot().latest[0],
             Some((
                 crate::gateway::model::TEMPERATURE,
                 Value::Number((CAPACITY + 1) as f32)
