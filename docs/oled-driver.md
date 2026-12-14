@@ -100,6 +100,8 @@ Rust 门面用 `Lease` 限制为单一所有者，装配完成后由 UI 任务�
 
 ## 验证与运行
 
+Board3 实物（2026-12-15）：`SDA=GPIO4`、`SCL=GPIO5`、地址 `0x3C`，`tg_display` 探测、初始化、亮屏与页面刷新均正常。旧构建目录残留 `CONFIG_TG_DISPLAY_SDA_GPIO=20` / `SCL=19` 会导致 `OLED probe failed: ESP_ERR_NOT_FOUND`，按上文重新生成配置即可。`src/bin/oled_scan.rs` 是可选的接线核对固件：它会依次探测 `20/19` 与 `4/5` 两对引脚（先试 `0x3C/0x3D`，再扫描全部 7 位地址），并在找到屏幕后显示一行测试文字。
+
 ```sh
 # 使用此前未使用的构建目录，重新生成 ESP-IDF 配置并重新链接固件
 CARGO_TARGET_DIR=target/board3 cargo build

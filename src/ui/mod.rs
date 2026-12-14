@@ -82,7 +82,7 @@ impl Ui {
             Ok(display) => {
                 match display.address() {
                     Ok(address) => {
-                        info!("SSD1306 ready: SDA=20 SCL=19 address=0x{address:02X}")
+                        info!("SSD1306 ready: address=0x{address:02X}")
                     }
                     Err(err) => warn!("OLED address probe: {err:#}"),
                 }
