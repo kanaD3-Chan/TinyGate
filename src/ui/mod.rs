@@ -9,6 +9,7 @@ use crate::gateway::model::Value;
 use anyhow::Result;
 use embassy_time::{Duration, Instant, Ticker};
 use log::{info, warn};
+use qrcodegen::{QrCode, QrCodeEcc};
 use std::fmt;
 
 /// Text columns of the OLED canvas: 21 glyph cells of 6 px.
@@ -117,6 +118,19 @@ impl Ui {
     pub fn clear(&mut self) -> Result<()> {
         self.display.clear()
     }
+
+    /// Set one framebuffer pixel; ignored outside the 128x64 panel.
+    pub fn pixel(&mut self, x: i32, y: i32, on: bool) -> Result<()> {
+        if x < 0 || y < 0 || x >= 128 || y >= 64 {
+            return Ok(());
+        }
+        self.display.set_pixel(x as u16, y as u16, on)
+    }
+
+    /// Send the complete framebuffer (used by the QR view).
+    pub fn flush(&mut self) -> Result<()> {
+        self.display.flush()
+    }
 }
 
 #[derive(Default)]
@@ -186,11 +200,24 @@ fn uptime_clock(boot_uptime_ms: u64, started: Instant) -> String {
 
 /// Sole screen writer, on its own low-priority executor thread.
 #[embassy_executor::task]
-pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64) {
+pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64, provisioning: Option<String>) {
     lower_own_priority();
     let started = Instant::now();
     let mut state = ViewState::default();
     let mut ticker = Ticker::every(Duration::from_secs(1));
+
+    // Provisioning owns the whole panel until it completes: the QR carries the
+    // gateway identity and session token the phone app needs.
+    if let Some(payload) = provisioning.as_deref() {
+        match draw_qr(&mut ui, payload) {
+            Ok(()) => info!("Provisioning QR shown: {payload}"),
+            Err(err) => warn!("Provisioning QR: {err:#}"),
+        }
+        loop {
+            ticker.next().await;
+        }
+    }
+
     loop {
         state.apply(bus::ui_snapshot());
         let (links, line1, line2) = state.lines();
@@ -204,6 +231,33 @@ pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64) {
         }
         ticker.next().await;
     }
+}
+
+/// Render a version-3-class QR (one-module quiet zone) centred on the panel.
+fn draw_qr(ui: &mut Ui, payload: &str) -> Result<()> {
+    let code = QrCode::encode_text(payload, QrCodeEcc::Low)?;
+    let modules = code.size();
+    let (scale, origin_x, origin_y) = crate::gateway::provisioning::qr_layout(modules)
+        .ok_or_else(|| anyhow::anyhow!("QR is too large for the 128x64 panel"))?;
+    info!(
+        "Provisioning QR: {modules} modules, scale {scale}, {}x{} px at ({origin_x},{origin_y})",
+        modules * scale,
+        modules * scale
+    );
+    ui.clear()?;
+    for y in 0..modules {
+        for x in 0..modules {
+            if !code.get_module(x, y) {
+                continue;
+            }
+            for dy in 0..scale {
+                for dx in 0..scale {
+                    ui.pixel(origin_x + x * scale + dx, origin_y + y * scale + dy, true)?;
+                }
+            }
+        }
+    }
+    ui.flush()
 }
 
 fn lower_own_priority() {

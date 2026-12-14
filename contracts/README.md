@@ -17,6 +17,7 @@ C 驱动 / BLE 执行设备 ←→ Rust 网关 ← MQTT/JSON → 后端 ← HTTP
 - [mqtt.md](mqtt.md)：Topic、消息语义、确认、重试、离线补传。
 - [device-models.md](device-models.md)：设备身份、属性、能力及命令生命周期。
 - [realtime.md](realtime.md)：WebSocket 通知及断线恢复。
+- [provisioning.md](provisioning.md)：配网二维码、BLE 配网服务与终端接入（v0）。
 - [schemas/messages.schema.json](schemas/messages.schema.json)：公共模型、MQTT 与实时通知 JSON Schema（2020-12）。
 - [examples/scenarios.json](examples/scenarios.json)：成功、离线、超时、重复请求和补传的联调数据；每项 `schema` 指向对应定义，`payload` 为消息本体。
 

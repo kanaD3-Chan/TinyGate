@@ -11,4 +11,5 @@ pub mod bus;
 pub mod command;
 pub mod identity;
 pub mod model;
+pub mod provisioning;
 pub mod zigbee;

@@ -1,7 +1,8 @@
 //! Firmware composition root: board probes, identity, UI thread, main executor.
 use crate::drivers::board::{button, rgb};
+use crate::drivers::radio::connectivity;
 use crate::drivers::sys;
-use crate::gateway::{self, command, identity};
+use crate::gateway::{self, command, identity, provisioning};
 use crate::ui::{self, Ui};
 use anyhow::Result;
 use embassy_executor::{Executor, SpawnError, SpawnToken, Spawner};
@@ -28,7 +29,8 @@ pub fn run() -> Result<()> {
         identity.boot_counter
     );
 
-    spawn_ui(Ui::new(), boot_uptime_ms)?;
+    let provisioning = provisioning_payload(&identity);
+    spawn_ui(Ui::new(), boot_uptime_ms, provisioning)?;
     MAIN_EXECUTOR
         .init(Executor::new())
         .run(|spawner| spawn(spawner, gateway::zigbee::coordinator_service()))
@@ -112,9 +114,27 @@ fn boot_identity() -> identity::Identity {
     }
 }
 
+/// Decide whether the panel must show the provisioning QR and build its
+/// payload: no Wi-Fi uplink and no BLE terminal attached yet.
+fn provisioning_payload(identity: &identity::Identity) -> Option<String> {
+    let wifi_has_ip = connectivity::wifi_has_ip();
+    let ble_links = connectivity::ble_links();
+    if !provisioning::needs_provisioning(wifi_has_ip, ble_links) {
+        return None;
+    }
+    let mac = connectivity::mac();
+    let token = provisioning::token(&mac, identity.boot_counter);
+    let payload = provisioning::qr_payload(identity.gateway_id(), &token);
+    info!(
+        "Provisioning required (wifi_has_ip={wifi_has_ip}, ble_links={ble_links}, ble_name={}): QR={payload}",
+        provisioning::ble_name(&mac)
+    );
+    Some(payload)
+}
+
 /// The screen gets its own low-priority executor thread. Without a panel the
 /// firmware keeps running degraded and the thread is never created.
-fn spawn_ui(screen: Option<Ui>, boot_uptime_ms: u64) -> Result<()> {
+fn spawn_ui(screen: Option<Ui>, boot_uptime_ms: u64, provisioning: Option<String>) -> Result<()> {
     let Some(screen) = screen else {
         return Ok(());
     };
@@ -124,7 +144,7 @@ fn spawn_ui(screen: Option<Ui>, boot_uptime_ms: u64) -> Result<()> {
         .spawn(move || {
             UI_EXECUTOR
                 .init(Executor::new())
-                .run(|spawner| spawn(spawner, ui::ui_task(screen, boot_uptime_ms)))
+                .run(|spawner| spawn(spawner, ui::ui_task(screen, boot_uptime_ms, provisioning)))
         })?;
     Ok(())
 }

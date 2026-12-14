@@ -64,6 +64,18 @@ impl Display {
         )
     }
 
+    /// Set one framebuffer pixel (no flush; call `flush` afterwards).
+    pub(crate) fn set_pixel(&mut self, x: u16, y: u16, on: bool) -> Result<()> {
+        self.ensure()?;
+        check(unsafe { sys::tg_display_set_pixel(x, y, on) }, "OLED pixel")
+    }
+
+    /// Send the whole framebuffer to the panel.
+    pub(crate) fn flush(&mut self) -> Result<()> {
+        self.ensure()?;
+        check(unsafe { sys::tg_display_flush() }, "OLED flush")
+    }
+
     pub(crate) fn shutdown(&mut self) -> Result<()> {
         self.ensure()?;
         check(unsafe { sys::tg_display_deinit() }, "OLED deinit")?;

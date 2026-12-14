@@ -9,13 +9,15 @@ pub mod bus;
 pub mod command;
 #[path = "../../../src/gateway/model.rs"]
 pub mod model;
+#[path = "../../../src/gateway/provisioning.rs"]
+pub mod provisioning;
 #[path = "../../../src/gateway/zigbee/service.rs"]
 pub mod service;
 #[path = "../../../src/drivers/radio/zigbee_event.rs"]
 pub mod zigbee_event;
 
 pub mod gateway {
-    pub use crate::{bus, command, model};
+    pub use crate::{bus, command, model, provisioning};
 }
 
 pub mod drivers {

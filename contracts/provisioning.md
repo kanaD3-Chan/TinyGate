@@ -1,0 +1,55 @@
+# 配网与 BLE 终端接入契约 v0
+
+## 显示条件
+
+网关屏幕显示配网二维码的条件（`gateway/provisioning.rs::needs_provisioning`）：
+
+```
+!wifi_has_ip && ble_links == 0
+```
+
+- `wifi_has_ip`：`tg_wifi_get_status().has_ip`（Wi-Fi STA 已连上并拿到 IP）
+- `ble_links`：`tg_ble_get_links().links`（已连接的 BLE 终端数，0 表示没有传感器/控制器终端）
+- 任一满足（有网或已有 BLE 终端连接）都不显示二维码。当前主线未启动 Wi-Fi/BLE，
+  因此开机必显示；待配网与 BLE 里程碑接入后该条件变为动态。
+
+## 二维码内容
+
+```
+tg://prov?v=1&gw=<gateway_id>&t=<token>
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `v` | 协议版本，当前 `1` |
+| `gw` | 网关持久身份 `gateway_id`（`[A-Za-z0-9_-]`，当前占位 `tinygate-dev`） |
+| `t` | 会话令牌：MAC 后两字节十六进制 + `-` + `boot_counter`，例如 `fe0b-29`；只用于把扫码绑定到本次启动，不是安全密钥 |
+
+- 载荷保持 ≤ 53 字节：128×64 屏幕以 ECC Low、1 模块静区、2 倍缩放渲染（29 模块，58×58 px）。
+- 二维码不含任何 Wi-Fi 密码或其他秘密。
+
+## App 流程
+
+1. 相机扫描屏幕二维码，解析出 `gateway_id` 与 `t`。
+2. 手机通过 BLE 连接网关的配网服务（网关作为 BLE 外设）：
+   - 广播名：`TinyGate-<MAC 后四字节>`，例如 `TinyGate-fe0b`
+   - 服务 UUID：`6f1a0001-7d3c-4c1e-9a7f-74696e796761`
+   - 特征：
+     | 特征 UUID | 方向 | 内容 |
+     | --- | --- | --- |
+     | `6f1a0002-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | Wi-Fi 凭据，UTF-8 JSON `{"ssid":"...","password":"..."}`，长度上限 128 字节；SSID 1–32 字节，密码 0 或 8–63 字节 |
+     | `6f1a0003-7d3c-4c1e-9a7f-74696e796761` | 网关 → App（notify） | 状态 JSON：`{"state":"connecting|online|failed","ip":"a.b.c.d"}` |
+     | `6f1a0004-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | 终端接入指令 JSON `{"role":"sensor|controller","address":"<BLE 地址>"}`；网关用已有 BLE central 连接对应终端 |
+3. 网关收到凭据后调用 `tg_wifi_connect`（底层 `tg_wifi` 组件已支持），成功后屏幕退出二维码恢复状态页；
+   App 可继续用同一二维码建立 BLE 会话，下发 `role=sensor|controller` 让网关连接 BLE 终端。
+
+## 实现状态
+
+| 能力 | 状态 | 位置 |
+| --- | --- | --- |
+| 无网/无 BLE 状态判定 | Implemented / Hardware Verified | `src/gateway/provisioning.rs`、`src/drivers/radio/connectivity.rs` |
+| OLED 二维码渲染 | Implemented / Hardware Verified | `src/ui/mod.rs::draw_qr`、`src/drivers/board/display.rs` |
+| 二维码载荷/TTL 与布局测试 | Host Tested | `tests/zigbee-host` |
+| BLE 外设配网服务 | Planned（需 C 组件 `tg_ble` 增加 peripheral/GATT server，待 C 负责人审批） | `components/tg_ble` |
+| Wi-Fi 连接与凭据落盘 | Planned（`tg_wifi_connect` 已有，接 BLE 写入后调用） | `src/gateway/*` |
+| App 端扫码与 BLE 客户端 | Planned（独立工程） | — |
