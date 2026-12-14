@@ -37,9 +37,9 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
    - 特征：
      | 特征 UUID | 方向 | 内容 |
      | --- | --- | --- |
-     | `6f1a0002-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | Wi-Fi 凭据，UTF-8 JSON `{"ssid":"...","password":"..."}`，长度上限 128 字节；SSID 1–32 字节，密码 0 或 8–63 字节 |
-     | `6f1a0003-7d3c-4c1e-9a7f-74696e796761` | 网关 → App（notify） | 状态 JSON：`{"state":"connecting|online|failed","ip":"a.b.c.d"}` |
-     | `6f1a0004-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | 终端接入指令 JSON `{"role":"sensor|controller","address":"<BLE 地址>"}`；网关用已有 BLE central 连接对应终端 |
+     | `6f1a0002-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | Wi-Fi 凭据，两行 UTF-8 文本：第一行 SSID，换行后为密码（开放网络为空），总长 ≤128 字节；SSID 1–32 字节，密码 0 或 8–63 字节 |
+     | `6f1a0003-7d3c-4c1e-9a7f-74696e796761` | 网关 → App（notify） | 状态 JSON：`{"state":"connecting|online|failed","ip":"a.b.c.d"}`；终端接入回执 `{"state":"terminal","result":"connecting|failed|invalid"}` |
+     | `6f1a0004-7d3c-4c1e-9a7f-74696e796761` | App → 网关（写） | 终端接入指令，一行文本 `<role> <address> [public|random]`，`role` 为 `sensor` 或 `controller`，`address` 为 `AA:BB:CC:DD:EE:FF` 或 12 位十六进制；网关用已有 BLE central 连接对应终端 |
 3. 网关收到凭据后调用 `tg_wifi_connect`（底层 `tg_wifi` 组件已支持），成功后屏幕退出二维码恢复状态页；
    App 可继续用同一二维码建立 BLE 会话，下发 `role=sensor|controller` 让网关连接 BLE 终端。
 
@@ -50,6 +50,6 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
 | 无网/无 BLE 状态判定 | Implemented / Hardware Verified | `src/gateway/provisioning.rs`、`src/drivers/radio/connectivity.rs` |
 | OLED 二维码渲染 | Implemented / Hardware Verified | `src/ui/mod.rs::draw_qr`、`src/drivers/board/display.rs` |
 | 二维码载荷/TTL 与布局测试 | Host Tested | `tests/zigbee-host` |
-| BLE 外设配网服务 | Planned（需 C 组件 `tg_ble` 增加 peripheral/GATT server，待 C 负责人审批） | `components/tg_ble` |
-| Wi-Fi 连接与凭据落盘 | Planned（`tg_wifi_connect` 已有，接 BLE 写入后调用） | `src/gateway/*` |
-| App 端扫码与 BLE 客户端 | Planned（独立工程） | — |
+| BLE 外设配网服务 | In Progress（`tg_ble_prov.c`：GATT 服务/广播已上板；写入与通知待手机或主机 BLE 实测） | `components/tg_ble` |
+| 配网任务（BLE→Wi-Fi，终端绑定） | In Progress（编译通过；待 BLE 写入联调） | `src/gateway/provisioning_service.rs` |
+| App 端扫码与 BLE 客户端 | Planned（独立工程）；`tools/ble_prov_test.py` 是主机冒烟脚本（需主机蓝牙开启） | — |

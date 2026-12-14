@@ -2,7 +2,7 @@
 use crate::drivers::board::{button, rgb};
 use crate::drivers::radio::connectivity;
 use crate::drivers::sys;
-use crate::gateway::{self, command, identity, provisioning};
+use crate::gateway::{self, bus, command, identity, provisioning, provisioning_service};
 use crate::ui::{self, Ui};
 use anyhow::Result;
 use embassy_executor::{Executor, SpawnError, SpawnToken, Spawner};
@@ -29,11 +29,17 @@ pub fn run() -> Result<()> {
         identity.boot_counter
     );
 
-    let provisioning = provisioning_payload(&identity);
-    spawn_ui(Ui::new(), boot_uptime_ms, provisioning)?;
-    MAIN_EXECUTOR
-        .init(Executor::new())
-        .run(|spawner| spawn(spawner, gateway::zigbee::coordinator_service()))
+    let (provisioning, ble_name) = provisioning_plan(&identity);
+    if provisioning.is_some() {
+        bus::set_provisioning_active(true);
+    }
+    spawn_ui(Ui::new(), boot_uptime_ms, provisioning.clone())?;
+    MAIN_EXECUTOR.init(Executor::new()).run(|spawner| {
+        spawn(spawner, gateway::zigbee::coordinator_service());
+        if provisioning.is_some() {
+            spawn(spawner, provisioning_service::provisioning_task(ble_name));
+        }
+    })
 }
 
 // Board probes: every peripheral degrades individually, so a missing part
@@ -114,22 +120,23 @@ fn boot_identity() -> identity::Identity {
     }
 }
 
-/// Decide whether the panel must show the provisioning QR and build its
-/// payload: no Wi-Fi uplink and no BLE terminal attached yet.
-fn provisioning_payload(identity: &identity::Identity) -> Option<String> {
+/// Decide whether the panel must show the provisioning QR: no Wi-Fi uplink and
+/// no BLE terminal attached yet. Returns the QR payload (when needed) and the
+/// BLE advertising name for the provisioning service.
+fn provisioning_plan(identity: &identity::Identity) -> (Option<String>, String) {
+    let mac = connectivity::mac();
+    let ble_name = provisioning::ble_name(&mac);
     let wifi_has_ip = connectivity::wifi_has_ip();
     let ble_links = connectivity::ble_links();
     if !provisioning::needs_provisioning(wifi_has_ip, ble_links) {
-        return None;
+        return (None, ble_name);
     }
-    let mac = connectivity::mac();
     let token = provisioning::token(&mac, identity.boot_counter);
     let payload = provisioning::qr_payload(identity.gateway_id(), &token);
     info!(
-        "Provisioning required (wifi_has_ip={wifi_has_ip}, ble_links={ble_links}, ble_name={}): QR={payload}",
-        provisioning::ble_name(&mac)
+        "Provisioning required (wifi_has_ip={wifi_has_ip}, ble_links={ble_links}, ble_name={ble_name}): QR={payload}"
     );
-    Some(payload)
+    (Some(payload), ble_name)
 }
 
 /// The screen gets its own low-priority executor thread. Without a panel the

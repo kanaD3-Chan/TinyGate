@@ -205,29 +205,44 @@ pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64, provisioning: Option<Strin
     let started = Instant::now();
     let mut state = ViewState::default();
     let mut ticker = Ticker::every(Duration::from_secs(1));
-
-    // Provisioning owns the whole panel until it completes: the QR carries the
-    // gateway identity and session token the phone app needs.
-    if let Some(payload) = provisioning.as_deref() {
-        match draw_qr(&mut ui, payload) {
-            Ok(()) => info!("Provisioning QR shown: {payload}"),
-            Err(err) => warn!("Provisioning QR: {err:#}"),
-        }
-        loop {
-            ticker.next().await;
-        }
-    }
+    let mut qr_drawn = false;
+    let mut qr_failed = false;
 
     loop {
-        state.apply(bus::ui_snapshot());
-        let (links, line1, line2) = state.lines();
-        if let Err(err) = ui.draw(
-            links,
-            &uptime_clock(boot_uptime_ms, started),
-            &line1,
-            &line2,
-        ) {
-            warn!("OLED: {err:#}");
+        let snapshot = bus::ui_snapshot();
+        let want_qr = snapshot.provisioning_active && provisioning.is_some();
+        if want_qr {
+            if !qr_drawn && !qr_failed {
+                if let Some(payload) = provisioning.as_deref() {
+                    match draw_qr(&mut ui, payload) {
+                        Ok(()) => {
+                            info!("Provisioning QR shown: {payload}");
+                            qr_drawn = true;
+                        }
+                        Err(err) => {
+                            warn!("Provisioning QR: {err:#}");
+                            qr_failed = true;
+                        }
+                    }
+                }
+            }
+        } else {
+            if qr_drawn {
+                if let Err(err) = ui.clear() {
+                    warn!("OLED clear: {err:#}");
+                }
+                qr_drawn = false;
+            }
+            state.apply(snapshot);
+            let (links, line1, line2) = state.lines();
+            if let Err(err) = ui.draw(
+                links,
+                &uptime_clock(boot_uptime_ms, started),
+                &line1,
+                &line2,
+            ) {
+                warn!("OLED: {err:#}");
+            }
         }
         ticker.next().await;
     }
@@ -304,6 +319,7 @@ mod tests {
                 None,
                 None,
             ],
+            provisioning_active: false,
         });
         let (links, line1, line2) = state.lines();
         assert!(links.zigbee);

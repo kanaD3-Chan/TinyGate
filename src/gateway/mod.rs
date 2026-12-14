@@ -12,4 +12,5 @@ pub mod command;
 pub mod identity;
 pub mod model;
 pub mod provisioning;
+pub mod provisioning_service;
 pub mod zigbee;

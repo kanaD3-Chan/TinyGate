@@ -95,6 +95,31 @@ esp_err_t tg_ble_subscribe(uint16_t connection,uint16_t cccd,uint8_t mode,uint32
 esp_err_t tg_ble_poll_gatt(tg_ble_gatt_event_t *event);
 esp_err_t tg_ble_get_links(tg_ble_links_t *status);
 
+/* Provisioning peripheral (contracts/provisioning.md). Call tg_ble_init()
+ * first and wait for status.ready; one application caller owns the calls. */
+#define TG_BLE_PROV_WIFI 1
+#define TG_BLE_PROV_TERMINAL 2
+typedef struct {
+    uint8_t kind;
+    uint8_t len;
+    /* WiFi: "<ssid>\n<password>"; terminal: "<role> <addr> [public|random]" */
+    char data[128];
+} tg_ble_prov_event_t;
+typedef struct {
+    bool advertising;
+    bool connected;
+    bool subscribed;
+    uint16_t connection;
+    uint32_t dropped_events;
+    int32_t last_error;
+} tg_ble_prov_status_t;
+esp_err_t tg_ble_prov_start(const char *name);
+esp_err_t tg_ble_prov_stop(void);
+esp_err_t tg_ble_prov_poll(tg_ble_prov_event_t *event);
+esp_err_t tg_ble_prov_status(tg_ble_prov_status_t *status);
+/* Notify the status characteristic; no-op unless a central subscribed. */
+esp_err_t tg_ble_prov_notify(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

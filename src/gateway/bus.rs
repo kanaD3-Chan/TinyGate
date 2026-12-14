@@ -18,6 +18,8 @@ pub struct UiSnapshot {
     /// Latest value per property; one OLED row each so several sensors can be
     /// visible at the same time instead of overwriting a single line.
     pub latest: [Option<(Property, Value)>; LATEST_SLOTS],
+    /// The provisioning QR owns the panel while this is true.
+    pub provisioning_active: bool,
 }
 
 impl Default for UiSnapshot {
@@ -26,6 +28,7 @@ impl Default for UiSnapshot {
             zigbee_ready: false,
             peer: None,
             latest: [None; LATEST_SLOTS],
+            provisioning_active: false,
         }
     }
 }
@@ -34,6 +37,7 @@ static UI: Mutex<CriticalSectionRawMutex, Cell<UiSnapshot>> = Mutex::new(Cell::n
     zigbee_ready: false,
     peer: None,
     latest: [None; LATEST_SLOTS],
+    provisioning_active: false,
 }));
 static UPLINK: Channel<CriticalSectionRawMutex, GatewayEvent, CAPACITY> = Channel::new();
 static UPLINK_DROPPED: AtomicU32 = AtomicU32::new(0);
@@ -78,6 +82,15 @@ pub(crate) fn publish(event: GatewayEvent) {
 
 pub fn ui_snapshot() -> UiSnapshot {
     UI.lock(Cell::get)
+}
+
+/// The provisioning service toggles this when the QR view starts or finishes.
+pub fn set_provisioning_active(active: bool) {
+    UI.lock(|snapshot| {
+        let mut state = snapshot.get();
+        state.provisioning_active = active;
+        snapshot.set(state);
+    });
 }
 
 /// Intended for the single uplink task. A slow consumer can lose observations.
