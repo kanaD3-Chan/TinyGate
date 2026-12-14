@@ -18,7 +18,7 @@
 | P2 Active Endpoints / Simple Descriptor | 保留原始 ZDO status，日志区分 SDK、ZDO 和本地校验。成功响应核对短地址、端点、列表及描述符长度。每次发现最多提交 8 个不同的有效端点。 |
 | P2 地址与事件 | 扩展地址事件仅在身份一致时补短地址，否则保留 IEEE 与 `0xffff`。`tg_zigbee_address_for()` 校验双向映射及本地 proof。TX_CONFIRM 按地址模式读取对应字段并限频记录异常。缓存命中的 `resolve()` 遇队列满返回 `ESP_ERR_NO_MEM`，同时累计丢弃量。 |
 
-**Host Tested**。`components/tg_zigbee/test/run-host-tests.sh`（`zigbee_state_test` 与 `tg_zigbee_adapter_test`）及 `tests/zigbee-host`（13 项宿主测试）全部通过。**Build Verified**。`cargo build --target riscv32imac-esp-espidf` 完整固件构建与增量重编链接通过（已确认 `zigbee_state.c` 符号链接进 `tiny-gate` ELF）。
+**Host Tested**。`components/tg_zigbee/test/run-host-tests.sh`（`zigbee_state_test` 与 `tg_zigbee_adapter_test`）及 `tests/zigbee-host`（15 项宿主测试）全部通过。**Build Verified**。`cargo build --target riscv32imac-esp-espidf` 完整固件构建与增量重编链接通过（已确认 `zigbee_state.c` 符号链接进 `tiny-gate` ELF）。
 
 ### 待上板验证
 
@@ -44,6 +44,7 @@
 
 ## 已修正（不在本清单）
 
+- 新增 Zigbee 光照传感器接入：协调器端点登记 `0x0400` client cluster，Rust 映射 `Property::Illuminance`（`illuminance`，lux）；2026-12-14 实机验证节点入网 → Read/Bind/Configure Reporting → 变化触发与周期上报全链路。
 - `build.rs` 不再把增量 C 构建失败降级为 warning。
 - `Display` 收窄为 crate 私有，UI 是唯一构造者。
 - 生产路径的 `unwrap()` 已清理；UI 私有区 `expect` 注明不变量。
@@ -54,6 +55,6 @@
 ## 验证状态
 
 - Build Verified：`cargo build` 通过。
-- Host Tested：`tests/zigbee-host` 13 个测试通过。
+- Host Tested：`tests/zigbee-host` 15 个测试通过。
 - Static：`cargo clippy --all-targets` 无警告；两个 crate 的 `cargo fmt --check` 通过。
-- Hardware Verified：未执行；以上 C 行为均需上板确认。
+- Hardware Verified：照度节点（`0x0400`）入网、Bind/Configure Reporting 与变化/周期上报已实机验证；本清单其余 C 行为仍待上板确认。

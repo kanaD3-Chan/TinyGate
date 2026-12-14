@@ -95,6 +95,15 @@ impl<S: Store> Service<S> {
         let Some(setup) = self.setup.take() else {
             return;
         };
+        if success {
+            log::info!("Zigbee setup {:?} ok for {:?}", setup.phase, setup.target);
+        } else {
+            log::warn!(
+                "Zigbee setup step {:?} failed for {:?}",
+                setup.phase,
+                setup.target
+            );
+        }
         let Some(endpoint) = self
             .peers
             .get_mut(&setup.device)

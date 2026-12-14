@@ -133,6 +133,7 @@ impl ViewState {
             let (label, unit) = match property {
                 Property::Temperature => ("TEMP", " C"),
                 Property::Power => ("PWR", ""),
+                Property::Illuminance => ("LUX", " lx"),
             };
             format!("{label} {}{unit}", render_value(&value))
         });

@@ -12,6 +12,11 @@
 | --- | --- | --- | --- | --- |
 | BLE 执行模拟器 | `1` | `power` | boolean，无单位 | `set_power`，参数仅 `power: boolean` |
 | Zigbee 温度传感器 | 按实际 Endpoint | `temperature` | number，`degC` | 无 |
+| Zigbee 光照传感器 | 按实际 Endpoint | `illuminance` | number，`lux` | 无 |
+
+光照属性的编码固定为 `MeasuredValue = 400 × 相对亮度百分比 + 1`：0–100% 线性映射到
+1–10000 lx 的对数区间，`lux = 10^((MeasuredValue-1)/10000)`。它是两点定标得到的
+近似照度，不是照度计读数；需要相对亮度时按 `pct = 25 × log10(lux)` 反推。
 
 首期控制请求必须指定 `endpoint`。S3 的 GATT UUID、特征、帧格式和配对方式由 C/Rust 共同另行冻结；本契约定义逻辑动作，不声称已有 GATT 控制实现。两台 S3 共用固件协议，设备身份不同。
 

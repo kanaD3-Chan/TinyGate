@@ -282,6 +282,7 @@ static bool app_signal(const ezb_app_signal_t *signal)
         portENTER_CRITICAL(&s_lock);
         s_status.join_open = params && *(uint8_t *)params != 0;
         portEXIT_CRITICAL(&s_lock);
+        ESP_LOGI(TAG, "permit join status: %u", params ? *(uint8_t *)params : 0);
         break;
     case EZB_ZDO_SIGNAL_DEVICE_ANNCE: {
         const ezb_zdo_signal_device_annce_params_t *p = params;
@@ -437,6 +438,11 @@ static void stack_task(void *arg)
     ezb_zcl_cluster_desc_t temperature=ezb_zcl_temperature_measurement_create_cluster_desc(NULL,EZB_ZCL_CLUSTER_CLIENT);
     if (!temperature) { err=ESP_ERR_NO_MEM; goto fail; }
     if ((err=esp_zigbee_err_to_esp(ezb_af_endpoint_add_cluster_desc(endpoint,temperature)))) goto fail;
+    /* Illuminance client role so the coordinator can bind, configure reporting
+     * and receive 0x0400 reports from the TG-LIGHT-01 node. */
+    ezb_zcl_cluster_desc_t illuminance=ezb_zcl_illuminance_measurement_create_cluster_desc(NULL,EZB_ZCL_CLUSTER_CLIENT);
+    if (!illuminance) { err=ESP_ERR_NO_MEM; goto fail; }
+    if ((err=esp_zigbee_err_to_esp(ezb_af_endpoint_add_cluster_desc(endpoint,illuminance)))) goto fail;
     if ((err=esp_zigbee_err_to_esp(ezb_af_device_add_endpoint_desc(device,endpoint)))) goto fail;
     if ((err=esp_zigbee_err_to_esp(ezb_af_device_desc_register(device)))) goto fail;
     ezb_zcl_core_action_handler_register(zcl_action);

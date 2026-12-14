@@ -42,11 +42,13 @@ impl std::str::FromStr for DeviceId {
     }
 }
 
-/// Known observable properties (contracts: `temperature` degC, `power` bool).
+/// Known observable properties (contracts: `temperature` degC, `power` bool,
+/// `illuminance` lux).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Property {
     Temperature,
     Power,
+    Illuminance,
 }
 
 impl Property {
@@ -55,6 +57,7 @@ impl Property {
         match self {
             Self::Temperature => "temperature",
             Self::Power => "power",
+            Self::Illuminance => "illuminance",
         }
     }
 }
@@ -94,6 +97,7 @@ mod tests {
     fn property_names_match_the_contract() {
         assert_eq!(Property::Temperature.name(), "temperature");
         assert_eq!(Property::Power.name(), "power");
+        assert_eq!(Property::Illuminance.name(), "illuminance");
     }
 
     #[test]
