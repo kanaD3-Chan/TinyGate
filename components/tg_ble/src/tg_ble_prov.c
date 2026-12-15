@@ -125,7 +125,8 @@ static int prov_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_UNLIKELY;
     }
     portENTER_CRITICAL(&tg_ble_lock);
-    queue_write_locked(chr, buffer, len);
+    queue_write_locked(chr == PROV_CHR_WIFI ? TG_BLE_PROV_WIFI : TG_BLE_PROV_TERMINAL,
+                      buffer, len);
     portEXIT_CRITICAL(&tg_ble_lock);
     return 0;
 }

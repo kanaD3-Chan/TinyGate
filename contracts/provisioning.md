@@ -50,6 +50,6 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
 | 无网/无 BLE 状态判定 | Implemented / Hardware Verified | `src/gateway/provisioning.rs`、`src/drivers/radio/connectivity.rs` |
 | OLED 二维码渲染 | Implemented / Hardware Verified | `src/ui/mod.rs::draw_qr`、`src/drivers/board/display.rs` |
 | 二维码载荷/TTL 与布局测试 | Host Tested | `tests/zigbee-host` |
-| BLE 外设配网服务 | In Progress（`tg_ble_prov.c`：GATT 服务/广播已上板；写入与通知待手机或主机 BLE 实测） | `components/tg_ble` |
-| 配网任务（BLE→Wi-Fi，终端绑定） | In Progress（编译通过；待 BLE 写入联调） | `src/gateway/provisioning_service.rs` |
+| BLE 外设配网服务 | Hardware Verified（广播 `TinyGate-fe0b`、GATT 服务/三特征发现、写入与 notify 已在 COM6 实测） | `components/tg_ble/src/tg_ble_prov.c` |
+| 配网任务（BLE→Wi-Fi，终端绑定） | In Progress（凭据写入→`tg_wifi_init/connect`→notify `connecting`、终端绑定→`tg_ble_connect` 已实测；真 AP 拿到 IP 后撤二维码待真实 SSID 验证） | `src/gateway/provisioning_service.rs` |
 | App 端扫码与 BLE 客户端 | Planned（独立工程）；`tools/ble_prov_test.py` 是主机冒烟脚本（需主机蓝牙开启） | — |

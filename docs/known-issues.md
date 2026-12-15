@@ -18,10 +18,11 @@
 | P2 Active Endpoints / Simple Descriptor | 保留原始 ZDO status，日志区分 SDK、ZDO 和本地校验。成功响应核对短地址、端点、列表及描述符长度。每次发现最多提交 8 个不同的有效端点。 |
 | P2 地址与事件 | 扩展地址事件仅在身份一致时补短地址，否则保留 IEEE 与 `0xffff`。`tg_zigbee_address_for()` 校验双向映射及本地 proof。TX_CONFIRM 按地址模式读取对应字段并限频记录异常。缓存命中的 `resolve()` 遇队列满返回 `ESP_ERR_NO_MEM`，同时累计丢弃量。 |
 
-**Host Tested**。`components/tg_zigbee/test/run-host-tests.sh`（`zigbee_state_test` 与 `tg_zigbee_adapter_test`）及 `tests/zigbee-host`（16 项宿主测试）全部通过。**Build Verified**。`cargo build --target riscv32imac-esp-espidf` 完整固件构建与增量重编链接通过（已确认 `zigbee_state.c` 符号链接进 `tiny-gate` ELF）。
+**Host Tested**。`components/tg_zigbee/test/run-host-tests.sh`（`zigbee_state_test` 与 `tg_zigbee_adapter_test`）及 `tests/zigbee-host`（21 项宿主测试）全部通过。**Build Verified**。`cargo build --target riscv32imac-esp-espidf` 完整固件构建与增量重编链接通过（已确认 `zigbee_state.c` 符号链接进 `tiny-gate` ELF）。
 
 ### 待上板验证
 
+- 配网（`feat/ble-provisioning` 分支）：BLE 外设与 GATT 配网服务已实机验证（广播 `TinyGate-fe0b`；写 Wi-Fi 凭据 → notify `connecting`；写终端绑定 → notify `terminal connecting` 并调用 `tg_ble_connect`）；待真实 SSID 验证 `tg_wifi_connect` 拿到 IP 后 notify `online` 并撤掉二维码。release 固件分区 93.4%（1,836,368/1,966,080），debug 98.3%，后续加功能前需精简或调整分区表。
 - 用两台可独立控制的节点检查回调内查表、真实换址、短地址复用、Announce/Leave 与迟到 IEEE 响应的先后关系。确认 Leave 后 SDK 旧映射的失效时序。
 - 验证 Bind 迟到回调和实际绑定上报。选择依赖绑定才上报的设备，检查 Bind 和 Configure Reporting 回执及实际报告。
 - 抓取 OnOff 成功及失败的 TX_CONFIRM，核对地址模式、目标地址与端点、Cluster（OnOff 为 `0x0006`）、TSN、request ID 和 status。typed OnOff 的发送 Cluster 已由本地 SDK 2.1.0 库核实。
@@ -55,6 +56,6 @@
 ## 验证状态
 
 - Build Verified：`cargo build` 通过。
-- Host Tested：`tests/zigbee-host` 16 个测试通过。
+- Host Tested：`tests/zigbee-host` 21 个测试通过。
 - Static：`cargo clippy --all-targets` 无警告；两个 crate 的 `cargo fmt --check` 通过。
 - Hardware Verified：照度 + 温湿度节点（`0x0400`/`0x0402`/`0x0405`）入网、Bind/Configure Reporting 与变化/周期上报已实机验证；本清单其余 C 行为仍待上板确认。
