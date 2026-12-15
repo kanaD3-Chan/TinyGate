@@ -13,6 +13,11 @@ pub const SCAN_DURATION_MS: u32 = 3000;
 pub const MAX_RESULTS: usize = 8;
 /// Characteristic notification payload limit in `tg_ble_prov_notify`.
 pub const NOTIFY_MAX_BYTES: usize = 128;
+/// TinyGate S3 LED controller GATT service and brightness characteristic.
+pub const CONTROLLER_SERVICE_UUID: &str = "6f1a1001-7d3c-4c1e-9a7f-74696e796761";
+pub const BRIGHTNESS_CHAR_UUID: &str = "6f1a1002-7d3c-4c1e-9a7f-74696e796761";
+/// Client Characteristic Configuration descriptor UUID string from NimBLE.
+pub const CCCD_UUID: &str = "0x2902";
 
 /// TinyGate BLE controller service UUID (`6f1a1001-...`) in advertising
 /// little-endian byte order.
@@ -266,26 +271,29 @@ pub enum TerminalCommand {
         address: [u8; 6],
         address_type: u8,
     },
+    Brightness {
+        address: [u8; 6],
+        value: u8,
+    },
 }
 
 /// Parse one line written to the provisioning terminal characteristic.
 pub fn parse_control(data: &str) -> Option<TerminalCommand> {
     let text = data.trim_end_matches(['\r', '\0']).trim();
-    if text.eq_ignore_ascii_case("scan") {
-        return Some(TerminalCommand::Scan);
+    let mut parts = text.split_whitespace();
+    let head = parts.next()?;
+    if head.eq_ignore_ascii_case("scan") {
+        return parts.next().is_none().then_some(TerminalCommand::Scan);
     }
-    parse_terminal(text).map(
-        |(role, address_type, address)| TerminalCommand::Connect {
-            role,
-            address,
-            address_type,
-        },
-    )
-}
-
-fn parse_terminal(data: &str) -> Option<(TerminalRole, u8, [u8; 6])> {
-    let mut parts = data.split_whitespace();
-    let role = match parts.next()? {
+    if head.eq_ignore_ascii_case("brightness") {
+        let address = parse_address(parts.next()?)?;
+        let value: u8 = parts.next()?.parse().ok()?;
+        if parts.next().is_some() || value > 100 {
+            return None;
+        }
+        return Some(TerminalCommand::Brightness { address, value });
+    }
+    let role = match head {
         role if role.eq_ignore_ascii_case("sensor") => TerminalRole::Sensor,
         role if role.eq_ignore_ascii_case("controller") => TerminalRole::Controller,
         _ => return None,
@@ -299,7 +307,18 @@ fn parse_terminal(data: &str) -> Option<(TerminalRole, u8, [u8; 6])> {
     } else {
         return None;
     };
-    Some((role, address_type, address))
+    parts.next().is_none().then_some(TerminalCommand::Connect {
+        role,
+        address,
+        address_type,
+    })
+}
+
+pub fn parse_brightness_value(data: &[u8]) -> Option<u8> {
+    match data {
+        [value] if *value <= 100 => Some(*value),
+        _ => None,
+    }
 }
 
 fn parse_address(text: &str) -> Option<[u8; 6]> {
@@ -361,6 +380,26 @@ pub fn terminal_json(result: &str, address: Option<&str>, connection: Option<u16
         entries.push(("connection", json!(connection)));
     }
     message("terminal", &entries)
+}
+
+/// Brightness reported/applied/failed notification.
+pub fn brightness_json(
+    result: &str,
+    address: &str,
+    value: Option<u8>,
+    reason: Option<&str>,
+) -> String {
+    let mut entries = vec![
+        ("result", Value::String(result.to_string())),
+        ("address", Value::String(address.to_string())),
+    ];
+    if let Some(value) = value {
+        entries.push(("value", json!(value)));
+    }
+    if let Some(reason) = reason {
+        entries.push(("reason", Value::String(reason.to_string())));
+    }
+    message("brightness", &entries)
 }
 
 #[cfg(test)]
@@ -492,5 +531,50 @@ mod tests {
         assert_eq!(parse_control("sensor zz"), None);
         assert_eq!(parse_control("light aabbccddeeff"), None);
         assert_eq!(parse_control("scan now"), None);
+        assert_eq!(
+            parse_control("brightness AA:BB:CC:DD:EE:FF 75"),
+            Some(TerminalCommand::Brightness {
+                address: [0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
+                value: 75,
+            })
+        );
+        assert_eq!(
+            parse_control("brightness aabbccddeeff 0"),
+            Some(TerminalCommand::Brightness {
+                address: [0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa],
+                value: 0,
+            })
+        );
+        assert_eq!(parse_control("brightness aabbccddeeff 101"), None);
+        assert_eq!(parse_control("brightness aabbccddeeff"), None);
+        assert_eq!(parse_control("brightness zz 50"), None);
+    }
+
+    #[test]
+    fn brightness_payload_and_notifications_are_bounded() {
+        assert_eq!(parse_brightness_value(&[0]), Some(0));
+        assert_eq!(parse_brightness_value(&[100]), Some(100));
+        assert_eq!(parse_brightness_value(&[101]), None);
+        assert_eq!(parse_brightness_value(&[]), None);
+        assert_eq!(parse_brightness_value(&[1, 2]), None);
+
+        let applied = brightness_json("applied", "AA:BB:CC:DD:EE:FF", Some(100), None);
+        assert!(applied.len() <= NOTIFY_MAX_BYTES);
+        let parsed: Value = serde_json::from_str(&applied).unwrap();
+        assert_eq!(parsed["state"], "brightness");
+        assert_eq!(parsed["result"], "applied");
+        assert_eq!(parsed["value"], 100);
+        assert_eq!(parsed["address"], "AA:BB:CC:DD:EE:FF");
+
+        let failed = brightness_json(
+            "failed",
+            "AA:BB:CC:DD:EE:FF",
+            Some(50),
+            Some("not_connected"),
+        );
+        assert!(failed.len() <= NOTIFY_MAX_BYTES);
+        let parsed: Value = serde_json::from_str(&failed).unwrap();
+        assert_eq!(parsed["result"], "failed");
+        assert_eq!(parsed["reason"], "not_connected");
     }
 }

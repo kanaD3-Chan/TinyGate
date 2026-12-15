@@ -30,6 +30,42 @@ pub(crate) enum GattEvent {
         connection: u16,
         reason: i32,
     },
+    Service {
+        connection: u16,
+        start: u16,
+        end: u16,
+        uuid: String,
+        request_id: u32,
+    },
+    Characteristic {
+        connection: u16,
+        handle: u16,
+        uuid: String,
+        request_id: u32,
+    },
+    Descriptor {
+        connection: u16,
+        handle: u16,
+        uuid: String,
+        request_id: u32,
+    },
+    Value {
+        connection: u16,
+        handle: u16,
+        data: Vec<u8>,
+        request_id: u32,
+        status: i32,
+    },
+    OperationDone {
+        connection: u16,
+        request_id: u32,
+        status: i32,
+    },
+    Notification {
+        connection: u16,
+        handle: u16,
+        data: Vec<u8>,
+    },
     Other,
 }
 
@@ -107,7 +143,6 @@ pub(crate) fn poll_scan_event() -> Result<Option<ScanEvent>> {
                 address: raw.address,
                 address_type: raw.address_type,
                 rssi: raw.rssi,
-                // SAFETY: `len` is clamped to the fixed C array length above.
                 data: raw.data[..len].to_vec(),
             }
         }
@@ -116,6 +151,22 @@ pub(crate) fn poll_scan_event() -> Result<Option<ScanEvent>> {
         other => anyhow::bail!("Unknown BLE scan event kind: {other}"),
     };
     Ok(Some(event))
+}
+
+fn gatt_uuid(raw: &sys::tg_ble_gatt_event_t) -> String {
+    // SAFETY: C writes a NUL-terminated UUID string into the fixed array.
+    let bytes: Vec<u8> = raw
+        .uuid
+        .iter()
+        .take_while(|&&byte| byte != 0)
+        .map(|&byte| byte as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn gatt_data(raw: &sys::tg_ble_gatt_event_t) -> Vec<u8> {
+    let len = usize::from(raw.data_len).min(raw.data.len());
+    raw.data[..len].to_vec()
 }
 
 /// Next queued central GATT event, or `None`.
@@ -135,7 +186,116 @@ pub(crate) fn poll_gatt_event() -> Result<Option<GattEvent>> {
             connection: raw.connection,
             reason: raw.status,
         },
+        sys::TG_BLE_SERVICE => GattEvent::Service {
+            connection: raw.connection,
+            start: raw.handle,
+            end: raw.end_handle,
+            uuid: gatt_uuid(&raw),
+            request_id: raw.request_id,
+        },
+        sys::TG_BLE_CHARACTERISTIC => GattEvent::Characteristic {
+            connection: raw.connection,
+            handle: raw.handle,
+            uuid: gatt_uuid(&raw),
+            request_id: raw.request_id,
+        },
+        sys::TG_BLE_DESCRIPTOR => GattEvent::Descriptor {
+            connection: raw.connection,
+            handle: raw.handle,
+            uuid: gatt_uuid(&raw),
+            request_id: raw.request_id,
+        },
+        sys::TG_BLE_VALUE => GattEvent::Value {
+            connection: raw.connection,
+            handle: raw.handle,
+            data: gatt_data(&raw),
+            request_id: raw.request_id,
+            status: raw.status,
+        },
+        sys::TG_BLE_OPERATION_DONE => GattEvent::OperationDone {
+            connection: raw.connection,
+            request_id: raw.request_id,
+            status: raw.status,
+        },
+        sys::TG_BLE_NOTIFICATION => GattEvent::Notification {
+            connection: raw.connection,
+            handle: raw.handle,
+            data: gatt_data(&raw),
+        },
         _ => GattEvent::Other,
     };
     Ok(Some(event))
+}
+
+pub(crate) fn services(connection: u16, request_id: u32) -> Result<()> {
+    check(
+        unsafe { sys::tg_ble_services(connection, request_id) },
+        "BLE service discovery",
+    )
+}
+
+pub(crate) fn characteristics(
+    connection: u16,
+    start: u16,
+    end: u16,
+    request_id: u32,
+) -> Result<()> {
+    check(
+        unsafe { sys::tg_ble_characteristics(connection, start, end, request_id) },
+        "BLE characteristic discovery",
+    )
+}
+
+pub(crate) fn descriptors(
+    connection: u16,
+    start: u16,
+    end: u16,
+    request_id: u32,
+) -> Result<()> {
+    check(
+        unsafe { sys::tg_ble_descriptors(connection, start, end, request_id) },
+        "BLE descriptor discovery",
+    )
+}
+
+pub(crate) fn read(connection: u16, handle: u16, request_id: u32) -> Result<()> {
+    check(
+        unsafe { sys::tg_ble_read(connection, handle, request_id) },
+        "BLE read",
+    )
+}
+
+pub(crate) fn write(
+    connection: u16,
+    handle: u16,
+    data: &[u8],
+    request_id: u32,
+) -> Result<()> {
+    if data.is_empty() || data.len() > 128 {
+        anyhow::bail!("BLE write length must be 1..=128");
+    }
+    check(
+        unsafe {
+            sys::tg_ble_write(
+                connection,
+                handle,
+                data.as_ptr(),
+                data.len() as u16,
+                request_id,
+            )
+        },
+        "BLE write",
+    )
+}
+
+pub(crate) fn subscribe(
+    connection: u16,
+    cccd: u16,
+    mode: u8,
+    request_id: u32,
+) -> Result<()> {
+    check(
+        unsafe { sys::tg_ble_subscribe(connection, cccd, mode, request_id) },
+        "BLE subscribe",
+    )
 }

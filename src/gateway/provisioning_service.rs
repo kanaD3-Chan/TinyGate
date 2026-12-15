@@ -1,4 +1,4 @@
-//! Provisioning service: BLE peripheral + Wi-Fi onboarding + terminal scan.
+//! Provisioning service: BLE peripheral + Wi-Fi onboarding + terminal control.
 //!
 //! Owns the `tg_ble` host and the `tg_wifi` station while provisioning runs.
 //! Writes arrive through the C provisioning queue; this task applies them and
@@ -14,12 +14,581 @@ use log::{info, warn};
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const ZIGBEE_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const BRIGHTNESS_CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_SCAN_EVENTS_PER_TICK: usize = 16;
 const MAX_GATT_EVENTS_PER_TICK: usize = 16;
 
 struct PendingConnect {
     address: String,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ControlStep {
+    Services(u32),
+    Characteristics(u32),
+    Descriptors(u32),
+    Subscribe(u32),
+    InitialRead(u32),
+    Ready,
+    Unsupported,
+}
+
+struct TerminalControl {
+    address: String,
+    connection: u16,
+    step: ControlStep,
+    service_start: u16,
+    service_end: u16,
+    value_handle: u16,
+    cccd_handle: u16,
+    brightness: Option<u8>,
+    queued_value: Option<u8>,
+    writing: Option<u8>,
+    write_request: Option<u32>,
+    confirm_deadline: Option<Instant>,
+    step_deadline: Instant,
+}
+
+impl TerminalControl {
+    fn new(connection: u16, address: String) -> Self {
+        Self {
+            address,
+            connection,
+            step: ControlStep::Unsupported,
+            service_start: 0,
+            service_end: 0,
+            value_handle: 0,
+            cccd_handle: 0,
+            brightness: None,
+            queued_value: None,
+            writing: None,
+            write_request: None,
+            confirm_deadline: None,
+            step_deadline: Instant::now() + DISCOVERY_TIMEOUT,
+        }
+    }
+}
+
+fn next_gatt_id(next_id: &mut u32) -> u32 {
+    *next_id = next_id.wrapping_add(1);
+    if *next_id == 0 {
+        *next_id = 1;
+    }
+    *next_id
+}
+
+fn brightness_failed(address: &str, value: Option<u8>, reason: &str) {
+    let _ = ble::prov_notify(&ble_scan::brightness_json(
+        "failed",
+        address,
+        value,
+        Some(reason),
+    ));
+}
+
+fn fail_control(control: &mut TerminalControl, reason: &str) {
+    if control.step == ControlStep::Unsupported {
+        return;
+    }
+    warn!(
+        "BLE terminal control unavailable: {} reason={reason}",
+        control.address
+    );
+    control.step = ControlStep::Unsupported;
+    control.queued_value = None;
+    control.writing = None;
+    control.write_request = None;
+    control.confirm_deadline = None;
+    brightness_failed(&control.address, None, reason);
+}
+
+fn begin_discovery(connection: u16, address: String, next_id: &mut u32) -> TerminalControl {
+    let mut control = TerminalControl::new(connection, address);
+    let request = next_gatt_id(next_id);
+    match ble::services(connection, request) {
+        Ok(()) => {
+            control.step = ControlStep::Services(request);
+            control.step_deadline = Instant::now() + DISCOVERY_TIMEOUT;
+            info!(
+                "BLE terminal discovery started: {} conn={connection}",
+                control.address
+            );
+        }
+        Err(err) => {
+            warn!("BLE service discovery submit: {err:#}");
+            fail_control(&mut control, "discover");
+        }
+    }
+    control
+}
+
+fn pump_brightness(control: &mut TerminalControl, next_id: &mut u32) {
+    if control.step != ControlStep::Ready || control.writing.is_some() {
+        return;
+    }
+    let Some(value) = control.queued_value.take() else {
+        return;
+    };
+    if control.value_handle == 0 {
+        brightness_failed(&control.address, Some(value), "write");
+        return;
+    }
+    let request = next_gatt_id(next_id);
+    match ble::write(
+        control.connection,
+        control.value_handle,
+        &[value],
+        request,
+    ) {
+        Ok(()) => {
+            control.writing = Some(value);
+            control.write_request = Some(request);
+            control.confirm_deadline = None;
+            info!(
+                "BLE brightness write sent: {} value={value} req={request}",
+                control.address
+            );
+        }
+        Err(err) => {
+            warn!("BLE brightness write submit: {err:#}");
+            brightness_failed(&control.address, Some(value), "write");
+        }
+    }
+}
+
+fn fail_write(control: &mut TerminalControl, next_id: &mut u32, reason: &str) {
+    let value = control.writing.take();
+    control.write_request = None;
+    control.confirm_deadline = None;
+    if let Some(value) = value {
+        warn!(
+            "BLE brightness failed: {} value={value} reason={reason}",
+            control.address
+        );
+        brightness_failed(&control.address, Some(value), reason);
+    }
+    pump_brightness(control, next_id);
+}
+
+fn handle_control_gatt(
+    event: ble::GattEvent,
+    active: &mut Option<TerminalControl>,
+    next_id: &mut u32,
+) {
+    let Some(control) = active.as_mut() else {
+        return;
+    };
+    match event {
+        ble::GattEvent::Service {
+            connection,
+            start,
+            end,
+            uuid,
+            request_id,
+        } => {
+            if connection != control.connection {
+                return;
+            }
+            if let ControlStep::Services(request) = control.step
+                && request == request_id
+                && uuid.eq_ignore_ascii_case(ble_scan::CONTROLLER_SERVICE_UUID)
+            {
+                control.service_start = start;
+                control.service_end = end;
+                info!(
+                    "BLE controller service found: {} handles {start}..={end}",
+                    control.address
+                );
+            }
+        }
+        ble::GattEvent::Characteristic {
+            connection,
+            handle,
+            uuid,
+            request_id,
+            ..
+        } => {
+            if connection != control.connection {
+                return;
+            }
+            if let ControlStep::Characteristics(request) = control.step
+                && request == request_id
+                && uuid.eq_ignore_ascii_case(ble_scan::BRIGHTNESS_CHAR_UUID)
+            {
+                control.value_handle = handle;
+                info!(
+                    "BLE brightness characteristic found: {} handle={handle}",
+                    control.address
+                );
+            }
+        }
+        ble::GattEvent::Descriptor {
+            connection,
+            handle,
+            uuid,
+            request_id,
+        } => {
+            if connection != control.connection {
+                return;
+            }
+            if let ControlStep::Descriptors(request) = control.step
+                && request == request_id
+                && uuid.eq_ignore_ascii_case(ble_scan::CCCD_UUID)
+            {
+                control.cccd_handle = handle;
+            }
+        }
+        ble::GattEvent::Value {
+            connection,
+            handle,
+            data,
+            request_id,
+            status,
+        } => {
+            if connection != control.connection {
+                return;
+            }
+            if let ControlStep::InitialRead(request) = control.step
+                && request == request_id
+                && handle == control.value_handle
+                && status == 0
+                && let Some(value) = ble_scan::parse_brightness_value(&data)
+            {
+                control.brightness = Some(value);
+                info!("BLE brightness reported: {} value={value}", control.address);
+                let text =
+                    ble_scan::brightness_json("reported", &control.address, Some(value), None);
+                let _ = ble::prov_notify(&text);
+            }
+        }
+        ble::GattEvent::OperationDone {
+            connection,
+            request_id,
+            status,
+        } => {
+            if connection != control.connection {
+                return;
+            }
+            if control.write_request == Some(request_id) {
+                control.write_request = None;
+                if status == 0 {
+                    control.confirm_deadline = Some(Instant::now() + BRIGHTNESS_CONFIRM_TIMEOUT);
+                } else {
+                    fail_write(control, next_id, "write");
+                }
+                return;
+            }
+            let step = control.step;
+            match step {
+                ControlStep::Services(request) if request == request_id => {
+                    if status == 0 && control.service_start != 0 && control.service_end != 0 {
+                        let next = next_gatt_id(next_id);
+                        match ble::characteristics(
+                            control.connection,
+                            control.service_start,
+                            control.service_end,
+                            next,
+                        ) {
+                            Ok(()) => {
+                                control.step = ControlStep::Characteristics(next);
+                                control.step_deadline = Instant::now() + DISCOVERY_TIMEOUT;
+                            }
+                            Err(err) => {
+                                warn!("BLE characteristic discovery submit: {err:#}");
+                                fail_control(control, "discover");
+                            }
+                        }
+                    } else {
+                        fail_control(control, "unsupported");
+                    }
+                }
+                ControlStep::Characteristics(request) if request == request_id => {
+                    if status == 0
+                        && control.value_handle != 0
+                        && control.value_handle < control.service_end
+                    {
+                        let next = next_gatt_id(next_id);
+                        match ble::descriptors(
+                            control.connection,
+                            control.value_handle,
+                            control.service_end,
+                            next,
+                        ) {
+                            Ok(()) => {
+                                control.step = ControlStep::Descriptors(next);
+                                control.step_deadline = Instant::now() + DISCOVERY_TIMEOUT;
+                            }
+                            Err(err) => {
+                                warn!("BLE descriptor discovery submit: {err:#}");
+                                fail_control(control, "discover");
+                            }
+                        }
+                    } else {
+                        fail_control(control, "unsupported");
+                    }
+                }
+                ControlStep::Descriptors(request) if request == request_id => {
+                    if status == 0 && control.cccd_handle != 0 {
+                        let handle = control.cccd_handle;
+                        let next = next_gatt_id(next_id);
+                        match ble::subscribe(control.connection, handle, 2, next) {
+                            Ok(()) => {
+                                control.step = ControlStep::Subscribe(next);
+                                control.step_deadline = Instant::now() + DISCOVERY_TIMEOUT;
+                            }
+                            Err(err) => {
+                                warn!("BLE brightness subscribe submit: {err:#}");
+                                fail_control(control, "subscribe");
+                            }
+                        }
+                    } else {
+                        fail_control(control, "unsupported");
+                    }
+                }
+                ControlStep::Subscribe(request) if request == request_id => {
+                    if status == 0 {
+                        let handle = control.value_handle;
+                        let next = next_gatt_id(next_id);
+                        match ble::read(control.connection, handle, next) {
+                            Ok(()) => {
+                                control.step = ControlStep::InitialRead(next);
+                                control.step_deadline = Instant::now() + DISCOVERY_TIMEOUT;
+                            }
+                            Err(err) => {
+                                warn!("BLE brightness read submit: {err:#}");
+                                fail_control(control, "read");
+                            }
+                        }
+                    } else {
+                        fail_control(control, "subscribe");
+                    }
+                }
+                ControlStep::InitialRead(request) if request == request_id => {
+                    if status == 0 {
+                        control.step = ControlStep::Ready;
+                        info!(
+                            "BLE terminal control ready: {} brightness={:?}",
+                            control.address, control.brightness
+                        );
+                        if control.brightness.is_none() {
+                            brightness_failed(&control.address, None, "read");
+                        }
+                        pump_brightness(control, next_id);
+                    } else {
+                        fail_control(control, "read");
+                    }
+                }
+                _ => {}
+            }
+        }
+        ble::GattEvent::Notification {
+            connection,
+            handle,
+            data,
+        } => {
+            if connection != control.connection
+                || control.value_handle == 0
+                || handle != control.value_handle
+            {
+                return;
+            }
+            let Some(value) = ble_scan::parse_brightness_value(&data) else {
+                warn!(
+                    "BLE brightness indication rejected: {} len={}",
+                    control.address,
+                    data.len()
+                );
+                return;
+            };
+            control.brightness = Some(value);
+            if control.writing == Some(value) {
+                control.writing = None;
+                control.write_request = None;
+                control.confirm_deadline = None;
+                info!(
+                    "BLE brightness applied: {} value={value}",
+                    control.address
+                );
+                let text = ble_scan::brightness_json("applied", &control.address, Some(value), None);
+                let _ = ble::prov_notify(&text);
+                pump_brightness(control, next_id);
+            } else if control.writing.is_none() {
+                info!(
+                    "BLE brightness reported (indication): {} value={value}",
+                    control.address
+                );
+                let text =
+                    ble_scan::brightness_json("reported", &control.address, Some(value), None);
+                let _ = ble::prov_notify(&text);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_control_timeouts(active: &mut Option<TerminalControl>, next_id: &mut u32) {
+    let Some(control) = active.as_mut() else {
+        return;
+    };
+    if control
+        .confirm_deadline
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
+        fail_write(control, next_id, "confirm");
+        return;
+    }
+    if !matches!(
+        control.step,
+        ControlStep::Ready | ControlStep::Unsupported
+    ) && Instant::now() >= control.step_deadline
+    {
+        fail_control(control, "discover");
+    }
+}
+
+fn handle_terminal(
+    data: &str,
+    scan: &mut Option<ScanCollector>,
+    pending_connect: &mut Option<PendingConnect>,
+    active: &mut Option<TerminalControl>,
+    next_id: &mut u32,
+) {
+    info!("BLE provisioning: terminal write received");
+    match ble_scan::parse_control(data) {
+        Some(TerminalCommand::Scan) => start_scan(scan, pending_connect),
+        Some(TerminalCommand::Brightness { address, value }) => {
+            let display = ble_scan::display_address(address);
+            let Some(control) = active
+                .as_mut()
+                .filter(|control| control.address == display)
+            else {
+                warn!("BLE brightness rejected (not connected): {display} value={value}");
+                brightness_failed(&display, Some(value), "not_connected");
+                return;
+            };
+            match control.step {
+                ControlStep::Ready => {
+                    control.queued_value = Some(value);
+                    info!(
+                        "BLE brightness requested: {} value={value}",
+                        control.address
+                    );
+                    pump_brightness(control, next_id);
+                }
+                ControlStep::Unsupported => {
+                    brightness_failed(&control.address, Some(value), "unsupported");
+                }
+                _ => {
+                    control.queued_value = Some(value);
+                    info!(
+                        "BLE brightness queued until discovery completes: {} value={value}",
+                        control.address
+                    );
+                }
+            }
+        }
+        Some(TerminalCommand::Connect {
+            role,
+            address,
+            address_type,
+        }) => {
+            let display = ble_scan::display_address(address);
+            info!(
+                "BLE terminal connect requested: role={} address={display} type={}",
+                role.as_str(),
+                ble_scan::address_type_name(address_type)
+            );
+            if scan.is_some() || pending_connect.is_some() {
+                let _ = ble::prov_notify(&ble_scan::terminal_json(
+                    "failed",
+                    Some(&display),
+                    None,
+                ));
+                return;
+            }
+            if let Some(control) = active.as_ref() {
+                if control.address == display {
+                    info!(
+                        "BLE terminal already connected: {display} (conn {})",
+                        control.connection
+                    );
+                    let _ = ble::prov_notify(&ble_scan::terminal_json(
+                        "connected",
+                        Some(&display),
+                        Some(control.connection),
+                    ));
+                    if let Some(value) = control.brightness
+                        && control.step == ControlStep::Ready
+                    {
+                        let _ = ble::prov_notify(&ble_scan::brightness_json(
+                            "reported",
+                            &display,
+                            Some(value),
+                            None,
+                        ));
+                    }
+                } else {
+                    let _ = ble::prov_notify(&ble_scan::terminal_json(
+                        "failed",
+                        Some(&display),
+                        None,
+                    ));
+                }
+                return;
+            }
+            match ble::connect(address, address_type) {
+                Ok(()) => {
+                    *pending_connect = Some(PendingConnect {
+                        address: display.clone(),
+                        deadline: Instant::now() + CONNECT_TIMEOUT,
+                    });
+                    let _ = ble::prov_notify(&ble_scan::terminal_json(
+                        "connecting",
+                        Some(&display),
+                        None,
+                    ));
+                }
+                Err(err) => {
+                    warn!("BLE terminal connect: {err:#}");
+                    let _ = ble::prov_notify(&ble_scan::terminal_json(
+                        "failed",
+                        Some(&display),
+                        None,
+                    ));
+                }
+            }
+        }
+        None => {
+            let _ = ble::prov_notify(&ble_scan::terminal_json("invalid", None, None));
+        }
+    }
+}
+
+fn start_scan(scan: &mut Option<ScanCollector>, pending_connect: &Option<PendingConnect>) {
+    if scan.is_some() {
+        let _ = ble::prov_notify(&ble_scan::scan_started_json());
+        return;
+    }
+    if pending_connect.is_some() {
+        let _ = ble::prov_notify(&ble_scan::scan_failed_json("busy"));
+        return;
+    }
+    match ble::scan_start(ble_scan::SCAN_DURATION_MS) {
+        Ok(()) => {
+            *scan = Some(ScanCollector::new());
+            info!(
+                "BLE terminal scan started ({} ms)",
+                ble_scan::SCAN_DURATION_MS
+            );
+            let _ = ble::prov_notify(&ble_scan::scan_started_json());
+        }
+        Err(err) => {
+            warn!("BLE terminal scan start: {err:#}");
+            let _ = ble::prov_notify(&ble_scan::scan_failed_json("start"));
+        }
+    }
 }
 
 #[embassy_executor::task]
@@ -57,7 +626,8 @@ pub async fn provisioning_task(name: String) {
     let mut ble_ready = false;
     let mut scan: Option<ScanCollector> = None;
     let mut pending_connect: Option<PendingConnect> = None;
-    let mut active_links: Vec<(u16, String)> = Vec::new();
+    let mut active_control: Option<TerminalControl> = None;
+    let mut next_gatt_id: u32 = 0;
 
     loop {
         if let Some((kind, data)) = ble::prov_poll() {
@@ -105,7 +675,8 @@ pub async fn provisioning_task(name: String) {
                     &data,
                     &mut scan,
                     &mut pending_connect,
-                    &active_links,
+                    &mut active_control,
+                    &mut next_gatt_id,
                 ),
                 _ => {}
             }
@@ -160,11 +731,11 @@ pub async fn provisioning_task(name: String) {
                     None,
                 ));
             }
-            for (_, address) in active_links.drain(..) {
+            if let Some(control) = active_control.take() {
                 let _ = ble::prov_notify(&ble_scan::terminal_json(
                     "disconnected",
-                    Some(&address),
-                    None,
+                    Some(&control.address),
+                    Some(control.connection),
                 ));
             }
         }
@@ -178,12 +749,17 @@ pub async fn provisioning_task(name: String) {
                                 "BLE terminal connected: {} (conn {connection})",
                                 pending.address
                             );
-                            active_links.push((connection, pending.address.clone()));
                             let _ = ble::prov_notify(&ble_scan::terminal_json(
                                 "connected",
                                 Some(&pending.address),
                                 Some(connection),
                             ));
+                            let control =
+                                begin_discovery(connection, pending.address, &mut next_gatt_id);
+                            active_control = Some(control);
+                            if let Some(control) = active_control.as_mut() {
+                                pump_brightness(control, &mut next_gatt_id);
+                            }
                         } else {
                             warn!(
                                 "BLE terminal connect failed: {} status={status}",
@@ -202,22 +778,25 @@ pub async fn provisioning_task(name: String) {
                     }
                 }
                 Ok(Some(ble::GattEvent::Unlink { connection, reason })) => {
-                    if let Some(index) = active_links
-                        .iter()
-                        .position(|(active, _)| *active == connection)
+                    if active_control
+                        .as_ref()
+                        .is_some_and(|control| control.connection == connection)
+                        && let Some(control) = active_control.take()
                     {
-                        let (_, address) = active_links.remove(index);
                         info!(
-                            "BLE terminal disconnected: {address} (conn {connection}, reason {reason})"
+                            "BLE terminal disconnected: {} (conn {connection}, reason {reason})",
+                            control.address
                         );
                         let _ = ble::prov_notify(&ble_scan::terminal_json(
                             "disconnected",
-                            Some(&address),
+                            Some(&control.address),
                             Some(connection),
                         ));
                     }
                 }
-                Ok(Some(ble::GattEvent::Other)) => {}
+                Ok(Some(event)) => {
+                    handle_control_gatt(event, &mut active_control, &mut next_gatt_id);
+                }
                 Ok(None) => break,
                 Err(err) => {
                     warn!("BLE GATT event poll: {err:#}");
@@ -225,6 +804,8 @@ pub async fn provisioning_task(name: String) {
                 }
             }
         }
+
+        check_control_timeouts(&mut active_control, &mut next_gatt_id);
 
         if pending_connect
             .as_ref()
@@ -288,99 +869,6 @@ pub async fn provisioning_task(name: String) {
         }
 
         Timer::after(POLL_INTERVAL).await;
-    }
-}
-
-fn handle_terminal(
-    data: &str,
-    scan: &mut Option<ScanCollector>,
-    pending_connect: &mut Option<PendingConnect>,
-    active_links: &[(u16, String)],
-) {
-    info!("BLE provisioning: terminal write received");
-    match ble_scan::parse_control(data) {
-        Some(TerminalCommand::Scan) => start_scan(scan, pending_connect),
-        Some(TerminalCommand::Connect {
-            role,
-            address,
-            address_type,
-        }) => {
-            let display = ble_scan::display_address(address);
-            info!(
-                "BLE terminal connect requested: role={} address={display} type={}",
-                role.as_str(),
-                ble_scan::address_type_name(address_type)
-            );
-            if scan.is_some() || pending_connect.is_some() {
-                let _ = ble::prov_notify(&ble_scan::terminal_json(
-                    "failed",
-                    Some(&display),
-                    None,
-                ));
-                return;
-            }
-            if let Some((connection, _)) = active_links
-                .iter()
-                .find(|(_, active_address)| active_address == &display)
-            {
-                info!("BLE terminal already connected: {display} (conn {connection})");
-                let _ = ble::prov_notify(&ble_scan::terminal_json(
-                    "connected",
-                    Some(&display),
-                    Some(*connection),
-                ));
-                return;
-            }
-            match ble::connect(address, address_type) {
-                Ok(()) => {
-                    *pending_connect = Some(PendingConnect {
-                        address: display.clone(),
-                        deadline: Instant::now() + CONNECT_TIMEOUT,
-                    });
-                    let _ = ble::prov_notify(&ble_scan::terminal_json(
-                        "connecting",
-                        Some(&display),
-                        None,
-                    ));
-                }
-                Err(err) => {
-                    warn!("BLE terminal connect: {err:#}");
-                    let _ = ble::prov_notify(&ble_scan::terminal_json(
-                        "failed",
-                        Some(&display),
-                        None,
-                    ));
-                }
-            }
-        }
-        None => {
-            let _ = ble::prov_notify(&ble_scan::terminal_json("invalid", None, None));
-        }
-    }
-}
-
-fn start_scan(scan: &mut Option<ScanCollector>, pending_connect: &Option<PendingConnect>) {
-    if scan.is_some() {
-        let _ = ble::prov_notify(&ble_scan::scan_started_json());
-        return;
-    }
-    if pending_connect.is_some() {
-        let _ = ble::prov_notify(&ble_scan::scan_failed_json("busy"));
-        return;
-    }
-    match ble::scan_start(ble_scan::SCAN_DURATION_MS) {
-        Ok(()) => {
-            *scan = Some(ScanCollector::new());
-            info!(
-                "BLE terminal scan started ({} ms)",
-                ble_scan::SCAN_DURATION_MS
-            );
-            let _ = ble::prov_notify(&ble_scan::scan_started_json());
-        }
-        Err(err) => {
-            warn!("BLE terminal scan start: {err:#}");
-            let _ = ble::prov_notify(&ble_scan::scan_failed_json("start"));
-        }
     }
 }
 

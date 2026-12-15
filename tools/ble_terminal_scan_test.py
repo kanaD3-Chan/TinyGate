@@ -34,7 +34,15 @@ async def main() -> int:
     parser.add_argument("--name", default=None, help="gateway BLE name, e.g. TinyGate-fe0b")
     parser.add_argument("--address", default=None, help="terminal address to connect")
     parser.add_argument("--scan-seconds", type=float, default=4.5)
+    parser.add_argument(
+        "--brightness",
+        type=int,
+        default=None,
+        help="optional 0..100 brightness command after connecting a controller",
+    )
     args = parser.parse_args()
+    if args.brightness is not None and not 0 <= args.brightness <= 100:
+        parser.error("--brightness must be 0..100")
 
     gateway = await find_gateway(args.name)
     if gateway is None:
@@ -45,6 +53,8 @@ async def main() -> int:
     notes: list[str] = []
     devices: list[dict] = []
     connected = asyncio.Event()
+    brightness_applied = asyncio.Event()
+    target_address: list[str | None] = [None]
 
     def on_notify(_sender, data: bytearray) -> None:
         text = bytes(data).decode(errors="replace")
@@ -63,7 +73,15 @@ async def main() -> int:
             and message.get("result") == "connected"
             and (args.address is None or message.get("address") == args.address)
         ):
+            target_address[0] = message.get("address")
             connected.set()
+        if (
+            message.get("state") == "brightness"
+            and message.get("result") == "applied"
+            and message.get("address") == target_address[0]
+            and message.get("value") == args.brightness
+        ):
+            brightness_applied.set()
 
     async with BleakClient(gateway, timeout=10) as client:
         await client.start_notify(STATUS_CHAR, on_notify)
@@ -94,6 +112,20 @@ async def main() -> int:
         except asyncio.TimeoutError:
             print("no connected notification")
             return 1
+        if args.brightness is not None:
+            if target.get("role") != "controller":
+                print("selected device is not a controller")
+                return 1
+            command = f"brightness {target['address']} {args.brightness}"
+            print("brightness:", command, flush=True)
+            await client.write_gatt_char(
+                TERMINAL_CHAR, command.encode(), response=True
+            )
+            try:
+                await asyncio.wait_for(brightness_applied.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                print("no brightness applied notification")
+                return 1
         await asyncio.sleep(0.3)
     print("done")
     return 0

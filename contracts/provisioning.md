@@ -60,6 +60,10 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
   - `{"state":"terminal","result":"failed","address":"..."}` 或 `{"state":"terminal","result":"invalid"}`
   - 链路断开时 `{"state":"terminal","result":"disconnected","address":"...","connection":N}`
   - 同一地址已连接时重复点选直接回 `connected`，不重复建立链路。`address`/`connection` 为新增可选字段，旧客户端忽略未知字段仍可工作。
+- BLE 控制器连接建立后，网关自动发现服务 `6f1a1001-...` 与亮度特征 `6f1a1002-...`，订阅 CCCD `0x2902` 的 Indicate 并读取一次初始亮度；随后 App 可向 `...0004` 写入 `brightness <address> <0..100>` 控制亮度。网关通过 `...0003` 通知：
+  - `{"state":"brightness","result":"reported","address":"...","value":N}`：初始亮度读取、Indicate 上报或重复连接时的当前值。
+  - `{"state":"brightness","result":"applied","address":"...","value":N}`：已向亮度特征写入 `N`，并收到设备 Indicate 回执确认。
+  - `{"state":"brightness","result":"failed","address":"...","value":N,"reason":"not_connected|unsupported|discover|subscribe|read|write|confirm"}`：控制失败；`value` 仅在写入失败时出现。
 
 ## 实现状态
 
@@ -73,4 +77,5 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
 | 状态页连接指示与 SNTP 校时 | Hardware Verified（拿到 IP 后 Wi-Fi 图标转正常，SNTP 同步后顶栏由开机时长切换为 UTC+8 `HH:MM` 墙钟） | `src/drivers/sys/clock.rs`、`src/ui/mod.rs`、`src/gateway/bus.rs` |
 | App 端扫码与 BLE 客户端 | Hardware Verified（独立 Flutter 工程 `../TinyGate-App`；Android 7.1.1 与 Android 16 实机验证：扫码/手动输入 → BLE 连接 → Wi-Fi 写入并显示 `online`/IP → 终端绑定显示“指令已下发”）；`tools/ble_prov_test.py` 是主机冒烟脚本 | `../TinyGate-App` |
 | 网关 BLE 终端扫描与点选连接 | Implemented / Hardware Verified（COM6 + S3 `TinyGate-LED-3ee4`：BLE 客户端连接网关后写 `scan` 收到 1 个兼容设备；写 `controller 3C:DC:75:72:3E:E6 public` 收到 `connected`；重复连接直接回 `connected`；`tools/ble_terminal_scan_test.py` 主机冒烟已实测） | `src/gateway/ble_scan.rs`、`src/gateway/provisioning_service.rs`、`src/drivers/radio/ble_provision.rs` |
-| App 端扫描列表与点选连接 | Implemented / Build Verified（`flutter analyze`、`flutter test`、release APK 构建通过；待手机实机复测） | `../TinyGate-App` |
+| 网关 BLE 控制器亮度控制 | Implemented / Hardware Verified（COM6 + S3：连接后读回 `reported 0`；写入 50/0/100 均收到 `applied`，S3 串口确认 duty 2048/0/4096） | `src/gateway/provisioning_service.rs`、`tools/ble_terminal_scan_test.py` |
+| App 端扫描列表、点选连接与亮度滑块 | Implemented / Build Verified（`flutter analyze`、`flutter test` 17 项、release APK 构建通过；待手机实机复测） | `../TinyGate-App` |
