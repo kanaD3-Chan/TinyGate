@@ -68,7 +68,8 @@
 }
 ```
 
-- `online` 来自设备入网/活动与离线事件；属性值来自 Zigbee 服务的动态属性观测。
+- `online` 来自设备入网/活动与离线事件；属性值来自各服务的动态属性观测。
+- 网关直连的 BLE 控制器也会出现在列表中，`device_id` 形如 `ble_<BLE MAC>`，例如端点 `1` 的 `brightness`（0–100，单位 `%`）；当前 `/commands` 仍只支持 Zigbee `set_power`，BLE 亮度控制走 App 的 BLE 会话。
 - `value` 可以是 boolean / number / string，单位与显示标签随属性变化，客户端不写死属性名。
 
 ### `POST /api/v1/commands`

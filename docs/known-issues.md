@@ -47,12 +47,12 @@
   subscribe commands）；`backend` 账号只读，无法代发网关上行。
 - 服务端自动登记边缘子设备的改动见 TinyGate-Server PR（待部署）；当前远端目录仍只有种子设备。
 
-### P2 BLE 设备遥测尚未接入翻译层
+### P2 BLE 通用传感器协议与云端 BLE 命令仍待落地
 
-- 当前总线上只有 Zigbee 服务发布 `GatewayEvent::Property`/`PeerPresence`；BLE 主线仍只做配网与
-  终端连接，尚未实现 GATT 传感器/执行器协议与 BLE 设备属性事件，因此翻译层目前实际出站的是
-  Zigbee 数据。命令解析也复用 Zigbee `DeviceId`（`zb_` + 16 hex）。
-- 待 BLE 设备模型落地后，在同一 `uplink::record_event` 入口发布事件，并把命令设备 ID 泛化。
+- 网关直连的 TinyGate BLE LED 控制器已通过 `ble_<12 hex>` `DeviceId` 发布 `device_presence`
+  与 `brightness` 属性，可被本地管理与后端自动登记；App 可通过 BLE 会话控制亮度。
+- 其他 BLE 传感器/执行器的 GATT 协议尚未实现；`.ieee()` 仅对 Zigbee 有效，云端/局域网命令
+  目前仍只支持 Zigbee `set_power`，BLE 亮度尚未开放 `set_brightness` 命令动作。
 
 ### P2 命令终态落盘失败后的阻塞
 

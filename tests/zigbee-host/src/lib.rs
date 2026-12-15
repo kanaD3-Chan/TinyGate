@@ -17,6 +17,8 @@ pub mod mdns;
 pub mod model;
 #[path = "../../../src/gateway/provisioning.rs"]
 pub mod provisioning;
+#[path = "../../../src/gateway/settings.rs"]
+pub mod settings;
 #[path = "../../../src/gateway/zigbee/service.rs"]
 pub mod service;
 #[path = "../../../src/drivers/radio/zigbee_event.rs"]
@@ -32,7 +34,9 @@ pub mod uplink {
 }
 
 pub mod gateway {
-    pub use crate::{ble_scan, bus, command, management, mdns, model, provisioning, uplink};
+    pub use crate::{
+        ble_scan, bus, command, management, mdns, model, provisioning, settings, uplink,
+    };
 }
 
 pub mod drivers {

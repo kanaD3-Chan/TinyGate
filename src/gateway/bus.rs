@@ -63,8 +63,14 @@ pub(crate) fn publish(event: GatewayEvent) {
         match event {
             GatewayEvent::RadioZigbee { ready } => state.zigbee_ready = ready,
             GatewayEvent::PeerPresence {
-                address, online, ..
-            } => state.peer = Some((address, online)),
+                device,
+                address,
+                online,
+            } => {
+                if device.ble_address().is_none() {
+                    state.peer = Some((address, online));
+                }
+            }
             GatewayEvent::Property {
                 property, value, ..
             } => {

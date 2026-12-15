@@ -3,6 +3,7 @@
 ## 身份与能力
 
 - `gateway_id` 在部署时分配并持久保存；`device_id` 在系统内唯一，绑定网关，名称允许修改。
+- 网关直连的 BLE 终端使用 `ble_<12 位十六进制 BLE MAC>` 作为稳定 `device_id`（如 `ble_3cdc75723ee6`），并发布 `device_presence` 与 `brightness` `property_reported`；后端按 `ble_` 前缀自动登记为 `protocol=ble` 设备。
 - 不直接将 BLE 临时地址或 Zigbee 短地址作为设备永久 ID。C 层输出协议身份，Rust 将其映射到稳定 ID；两台 S3 分别使用 `actuator_01`、`actuator_02`。
 - Zigbee Endpoint 在统一模型中使用字符串，例如 `"1"`；BLE 模拟设备也使用 `"1"`。多端点属性路径为 `(device_id, endpoint, property)`。
 - `capabilities` 声明各端点属性的类型、读写权限和单位，以及支持的动作。前端依此决定控件，后端和网关仍独立校验权限与参数。
@@ -11,6 +12,7 @@
 | 类型 | endpoint | 属性 | 类型 / 单位 | 动作 |
 | --- | --- | --- | --- | --- |
 | BLE 执行模拟器 | `1` | `power` | boolean，无单位 | `set_power`，参数仅 `power: boolean` |
+| BLE LED 控制器（Gateway 直连） | `1` | `brightness` | number，`%`（0–100） | 当前由 App 经网关 BLE 会话写入 S3 GATT；云端/局域网命令动作尚未开放 |
 | Zigbee 温度传感器 | 按实际 Endpoint | `temperature` | number，`degC` | 无 |
 | Zigbee 湿度传感器 | 按实际 Endpoint | `humidity` | number，`%RH` | 无 |
 | Zigbee 光照传感器 | 按实际 Endpoint | `illuminance` | number，`lux` | 无 |

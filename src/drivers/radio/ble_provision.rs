@@ -8,7 +8,7 @@ pub(crate) const KIND_WIFI: u8 = sys::TG_BLE_PROV_WIFI as u8;
 pub(crate) const KIND_TERMINAL: u8 = sys::TG_BLE_PROV_TERMINAL as u8;
 
 const SCAN_INTERVAL_UNITS: u16 = 160; // 100 ms
-const SCAN_WINDOW_UNITS: u16 = 80; // 50 ms, active scan
+const SCAN_WINDOW_UNITS: u16 = 40; // 25 ms, active scan (25% duty)
 
 pub(crate) enum ScanEvent {
     Report {

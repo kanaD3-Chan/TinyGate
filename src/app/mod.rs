@@ -24,7 +24,7 @@ pub fn run() -> Result<()> {
     let _hardware = Hardware::probe();
     let boot_uptime_ms = log_system()?;
 
-    let identity = boot_identity();
+    let (identity, nvs_partition) = boot_identity();
     info!(
         "Identity: gateway_id={} boot_id={} boot_counter={}",
         identity.gateway_id(),
@@ -37,13 +37,15 @@ pub fn run() -> Result<()> {
         bus::set_provisioning_active(true);
     }
     let local_info = local_gateway_info(&identity, &ble_name);
+    let ble_store = gateway::settings::BleStore::open(nvs_partition);
     spawn_ui(Ui::new(), boot_uptime_ms, provisioning.clone())?;
-    MAIN_EXECUTOR.init(Executor::new()).run(|spawner| {
+    MAIN_EXECUTOR.init(Executor::new()).run(move |spawner| {
         spawn(spawner, gateway::zigbee::coordinator_service());
         spawn(spawner, local_service::local_service_task(local_info));
-        if provisioning.is_some() {
-            spawn(spawner, provisioning_service::provisioning_task(ble_name));
-        }
+        spawn(
+            spawner,
+            provisioning_service::provisioning_task(ble_name, ble_store),
+        );
     })
 }
 
@@ -112,16 +114,16 @@ fn probe_button() -> Option<button::Button> {
     }
 }
 
-fn boot_identity() -> identity::Identity {
+fn boot_identity() -> (identity::Identity, Option<EspDefaultNvsPartition>) {
     match EspDefaultNvsPartition::take() {
         Ok(partition) => {
             let identity = identity::Identity::from_partition(partition.clone());
-            if let Err(err) = command::init(partition) {
+            if let Err(err) = command::init(partition.clone()) {
                 log::warn!("Command journal unavailable: {err:#}");
             }
-            identity
+            (identity, Some(partition))
         }
-        Err(_) => identity::Identity::load(),
+        Err(_) => (identity::Identity::load(), None),
     }
 }
 

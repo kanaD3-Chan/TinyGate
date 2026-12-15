@@ -6,9 +6,14 @@
 //! IP the QR view is dismissed and the panel returns to the status page.
 use crate::drivers::radio::{ble_provision as ble, connectivity, wifi};
 use crate::drivers::sys::{ClockSync, unix_seconds};
-use crate::gateway::ble_scan::{self, ScanCollector, TerminalCommand};
+use crate::gateway::ble_scan::{
+    self, ScanCollector, ScannedDevice, TerminalCommand, TerminalRole,
+};
+use crate::gateway::model::{BRIGHTNESS, DeviceId, GatewayEvent, Value};
+use crate::gateway::settings::{BleBinding, BleStore};
 use crate::gateway::{bus, command};
 use embassy_time::{Duration, Instant, Timer};
+use esp_idf_svc::sys;
 use log::{info, warn};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -21,7 +26,46 @@ const MAX_GATT_EVENTS_PER_TICK: usize = 16;
 
 struct PendingConnect {
     address: String,
+    name: String,
+    address_le: [u8; 6],
+    address_type: u8,
+    role: TerminalRole,
+    device: Option<DeviceId>,
     deadline: Instant,
+}
+
+fn ble_device_id(address_le: [u8; 6]) -> Option<DeviceId> {
+    let mut display = address_le;
+    display.reverse();
+    DeviceId::from_ble(display)
+}
+
+fn publish_presence(device: DeviceId, online: bool) {
+    bus::publish(GatewayEvent::PeerPresence {
+        device,
+        address: 0,
+        online,
+    });
+}
+
+fn publish_brightness(device: DeviceId, value: u8) {
+    bus::publish(GatewayEvent::Property {
+        device,
+        endpoint: 1,
+        property: BRIGHTNESS,
+        value: Value::Number(f32::from(value)),
+    });
+}
+
+fn configure_coexistence() {
+    // SAFETY: coexistence priority calls are plain SDK setters valid after
+    // radio initialization; error returns are non-fatal.
+    unsafe {
+        let _ = sys::esp_coex_preference_set(sys::esp_coex_prefer_t_ESP_COEX_PREFER_BALANCE);
+        sys::esp_coex_ieee802154_txrx_pti_set(sys::ieee802154_coex_event_t_IEEE802154_LOW);
+        sys::esp_coex_ieee802154_ack_pti_set(sys::ieee802154_coex_event_t_IEEE802154_LOW);
+    }
+    info!("Coexistence: WiFi/BLE balanced, 802.15.4 TX/RX low priority");
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +81,7 @@ enum ControlStep {
 
 struct TerminalControl {
     address: String,
+    device: Option<DeviceId>,
     connection: u16,
     step: ControlStep,
     service_start: u16,
@@ -52,9 +97,10 @@ struct TerminalControl {
 }
 
 impl TerminalControl {
-    fn new(connection: u16, address: String) -> Self {
+    fn new(connection: u16, address: String, device: Option<DeviceId>) -> Self {
         Self {
             address,
+            device,
             connection,
             step: ControlStep::Unsupported,
             service_start: 0,
@@ -104,8 +150,13 @@ fn fail_control(control: &mut TerminalControl, reason: &str) {
     brightness_failed(&control.address, None, reason);
 }
 
-fn begin_discovery(connection: u16, address: String, next_id: &mut u32) -> TerminalControl {
-    let mut control = TerminalControl::new(connection, address);
+fn begin_discovery(
+    connection: u16,
+    address: String,
+    device: Option<DeviceId>,
+    next_id: &mut u32,
+) -> TerminalControl {
+    let mut control = TerminalControl::new(connection, address, device);
     let request = next_gatt_id(next_id);
     match ble::services(connection, request) {
         Ok(()) => {
@@ -258,6 +309,9 @@ fn handle_control_gatt(
             {
                 control.brightness = Some(value);
                 info!("BLE brightness reported: {} value={value}", control.address);
+                if let Some(device) = control.device {
+                    publish_brightness(device, value);
+                }
                 let text =
                     ble_scan::brightness_json("reported", &control.address, Some(value), None);
                 let _ = ble::prov_notify(&text);
@@ -411,6 +465,9 @@ fn handle_control_gatt(
                     "BLE brightness applied: {} value={value}",
                     control.address
                 );
+                if let Some(device) = control.device {
+                    publish_brightness(device, value);
+                }
                 let text = ble_scan::brightness_json("applied", &control.address, Some(value), None);
                 let _ = ble::prov_notify(&text);
                 pump_brightness(control, next_id);
@@ -419,6 +476,9 @@ fn handle_control_gatt(
                     "BLE brightness reported (indication): {} value={value}",
                     control.address
                 );
+                if let Some(device) = control.device {
+                    publish_brightness(device, value);
+                }
                 let text =
                     ble_scan::brightness_json("reported", &control.address, Some(value), None);
                 let _ = ble::prov_notify(&text);
@@ -454,6 +514,7 @@ fn handle_terminal(
     pending_connect: &mut Option<PendingConnect>,
     active: &mut Option<TerminalControl>,
     next_id: &mut u32,
+    last_scan_devices: &[ScannedDevice],
 ) {
     info!("BLE provisioning: terminal write received");
     match ble_scan::parse_control(data) {
@@ -538,10 +599,38 @@ fn handle_terminal(
                 }
                 return;
             }
+            let Some(device) = ble_device_id(address) else {
+                let _ = ble::prov_notify(&ble_scan::terminal_json(
+                    "failed",
+                    Some(&display),
+                    None,
+                ));
+                return;
+            };
+            let scanned = last_scan_devices.iter().find(|scanned| {
+                scanned.address == address
+                    && (scanned.address_type & 1) == (address_type & 1)
+            });
+            let role = scanned.map_or(role, |scanned| scanned.role);
+            let name = scanned.map_or_else(
+                || {
+                    match role {
+                        TerminalRole::Sensor => "TinyGate Sensor",
+                        TerminalRole::Controller => "TinyGate Controller",
+                    }
+                    .to_string()
+                },
+                |scanned| scanned.name.clone(),
+            );
             match ble::connect(address, address_type) {
                 Ok(()) => {
                     *pending_connect = Some(PendingConnect {
                         address: display.clone(),
+                        name,
+                        address_le: address,
+                        address_type,
+                        role,
+                        device: Some(device),
                         deadline: Instant::now() + CONNECT_TIMEOUT,
                     });
                     let _ = ble::prov_notify(&ble_scan::terminal_json(
@@ -592,7 +681,7 @@ fn start_scan(scan: &mut Option<ScanCollector>, pending_connect: &Option<Pending
 }
 
 #[embassy_executor::task]
-pub async fn provisioning_task(name: String) {
+pub async fn provisioning_task(name: String, ble_store: BleStore) {
     wait_for_zigbee().await;
     if let Err(err) = ble::init() {
         warn!("BLE provisioning init: {err:#}");
@@ -615,10 +704,12 @@ pub async fn provisioning_task(name: String) {
         return;
     }
     info!("BLE provisioning advertising as {name}");
+    configure_coexistence();
 
     let mut wifi_initialized = false;
     let mut wifi_requested = false;
     let mut wifi_online = false;
+    let mut pending_wifi_credentials: Option<(String, String)> = None;
     let mut sntp: Option<ClockSync> = None;
     let mut sntp_attempted = false;
     let mut time_synced = false;
@@ -628,6 +719,51 @@ pub async fn provisioning_task(name: String) {
     let mut pending_connect: Option<PendingConnect> = None;
     let mut active_control: Option<TerminalControl> = None;
     let mut next_gatt_id: u32 = 0;
+    let mut last_scan_devices: Vec<ScannedDevice> = Vec::new();
+
+    // Restore Wi-Fi credentials and the last paired BLE terminal from NVS.
+    match wifi::load_credentials() {
+        Ok(Some((ssid, password))) => match wifi::init() {
+            Ok(()) => {
+                wifi_initialized = true;
+                match wifi::connect(&ssid, &password) {
+                    Ok(()) => {
+                        wifi_requested = true;
+                        info!(
+                            "Wi-Fi auto-connect started from flash (ssid {} bytes)",
+                            ssid.len()
+                        );
+                    }
+                    Err(err) => warn!("Wi-Fi auto-connect failed: {err:#}"),
+                }
+            }
+            Err(err) => warn!("Wi-Fi init: {err:#}"),
+        },
+        Ok(None) => info!("No saved Wi-Fi credentials"),
+        Err(err) => warn!("Saved Wi-Fi credentials unavailable: {err:#}"),
+    }
+    if let Some(binding) = ble_store.load() {
+        let display = ble_scan::display_address(binding.address);
+        let device = ble_device_id(binding.address);
+        match ble::connect(binding.address, binding.address_type) {
+            Ok(()) => {
+                info!(
+                    "BLE auto-connect requested for saved binding: {} ({display})",
+                    binding.name
+                );
+                pending_connect = Some(PendingConnect {
+                    address: display,
+                    name: binding.name,
+                    address_le: binding.address,
+                    address_type: binding.address_type,
+                    role: binding.role,
+                    device,
+                    deadline: Instant::now() + CONNECT_TIMEOUT,
+                });
+            }
+            Err(err) => warn!("BLE auto-connect failed for {}: {err:#}", binding.name),
+        }
+    }
 
     loop {
         if let Some((kind, data)) = ble::prov_poll() {
@@ -637,6 +773,8 @@ pub async fn provisioning_task(name: String) {
                         let _ = ble::prov_notify("{\"state\":\"online\"}");
                     } else {
                         let (ssid, password) = split_credentials(&data);
+                        let ssid = ssid.to_string();
+                        let password = password.to_string();
                         info!(
                             "BLE provisioning: Wi-Fi credentials received (ssid {} bytes)",
                             ssid.len()
@@ -656,9 +794,10 @@ pub async fn provisioning_task(name: String) {
                                     }
                                 }
                             }
-                            match wifi::connect(ssid, password) {
+                            match wifi::connect(&ssid, &password) {
                                 Ok(()) => {
                                     wifi_requested = true;
+                                    pending_wifi_credentials = Some((ssid, password));
                                     let _ = ble::prov_notify("{\"state\":\"connecting\"}");
                                 }
                                 Err(err) => {
@@ -677,6 +816,7 @@ pub async fn provisioning_task(name: String) {
                     &mut pending_connect,
                     &mut active_control,
                     &mut next_gatt_id,
+                    &last_scan_devices,
                 ),
                 _ => {}
             }
@@ -705,7 +845,10 @@ pub async fn provisioning_task(name: String) {
                         for device in &devices {
                             let _ = ble::prov_notify(&device.notification_json());
                         }
-                        let _ = ble::prov_notify(&ble_scan::scan_complete_json(devices.len()));
+                        last_scan_devices = devices;
+                        let _ = ble::prov_notify(&ble_scan::scan_complete_json(
+                            last_scan_devices.len(),
+                        ));
                     }
                 }
                 Ok(Some(ble::ScanEvent::Reset(reason))) => {
@@ -732,6 +875,9 @@ pub async fn provisioning_task(name: String) {
                 ));
             }
             if let Some(control) = active_control.take() {
+                if let Some(device) = control.device {
+                    publish_presence(device, false);
+                }
                 let _ = ble::prov_notify(&ble_scan::terminal_json(
                     "disconnected",
                     Some(&control.address),
@@ -749,13 +895,26 @@ pub async fn provisioning_task(name: String) {
                                 "BLE terminal connected: {} (conn {connection})",
                                 pending.address
                             );
+                            if let Some(device) = pending.device {
+                                publish_presence(device, true);
+                            }
+                            ble_store.save(&BleBinding {
+                                name: pending.name.clone(),
+                                address: pending.address_le,
+                                address_type: pending.address_type,
+                                role: pending.role,
+                            });
                             let _ = ble::prov_notify(&ble_scan::terminal_json(
                                 "connected",
                                 Some(&pending.address),
                                 Some(connection),
                             ));
-                            let control =
-                                begin_discovery(connection, pending.address, &mut next_gatt_id);
+                            let control = begin_discovery(
+                                connection,
+                                pending.address,
+                                pending.device,
+                                &mut next_gatt_id,
+                            );
                             active_control = Some(control);
                             if let Some(control) = active_control.as_mut() {
                                 pump_brightness(control, &mut next_gatt_id);
@@ -787,6 +946,9 @@ pub async fn provisioning_task(name: String) {
                             "BLE terminal disconnected: {} (conn {connection}, reason {reason})",
                             control.address
                         );
+                        if let Some(device) = control.device {
+                            publish_presence(device, false);
+                        }
                         let _ = ble::prov_notify(&ble_scan::terminal_json(
                             "disconnected",
                             Some(&control.address),
@@ -835,6 +997,15 @@ pub async fn provisioning_task(name: String) {
 
         if wifi_requested && !wifi_online && has_ip {
             wifi_online = true;
+            if let Some((ssid, password)) = pending_wifi_credentials.take() {
+                match wifi::save_credentials(&ssid, &password) {
+                    Ok(()) => info!(
+                        "Wi-Fi credentials saved to flash (ssid {} bytes)",
+                        ssid.len()
+                    ),
+                    Err(err) => warn!("Wi-Fi credentials save failed: {err:#}"),
+                }
+            }
             let text = format!(
                 "{{\"state\":\"online\",\"ip\":\"{}.{}.{}.{}\"}}",
                 ip[0], ip[1], ip[2], ip[3]
