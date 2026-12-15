@@ -138,6 +138,7 @@ struct ViewState {
     zigbee_ready: bool,
     ble_ready: bool,
     wifi_ready: bool,
+    time_synced: bool,
     peer: Option<(u16, bool)>,
     latest: [Option<String>; bus::LATEST_SLOTS],
 }
@@ -145,6 +146,9 @@ struct ViewState {
 impl ViewState {
     fn apply(&mut self, snapshot: UiSnapshot) {
         self.zigbee_ready = snapshot.zigbee_ready;
+        self.wifi_ready = snapshot.wifi_ready;
+        self.ble_ready = snapshot.ble_ready;
+        self.time_synced = snapshot.time_synced;
         self.peer = snapshot.peer;
         self.latest = snapshot.latest.map(|entry| {
             entry.map(|(property, value)| {
@@ -185,9 +189,8 @@ fn render_value(value: &Value) -> String {
     }
 }
 
-/// No wall clock exists yet (SNTP is not wired): show uptime, not fake time.
-/// `boot_uptime_ms` comes from the composition root so the UI layer only needs
-/// the display driver from `drivers`.
+/// Before SNTP completes there is no wall clock, so show uptime, not fake
+/// time. `boot_uptime_ms` comes from the composition root.
 fn uptime_clock(boot_uptime_ms: u64, started: Instant) -> String {
     let uptime_ms = boot_uptime_ms.saturating_add(started.elapsed().as_millis());
     let total_seconds = uptime_ms / 1000;
@@ -196,6 +199,21 @@ fn uptime_clock(boot_uptime_ms: u64, started: Instant) -> String {
         total_seconds / 3600,
         (total_seconds % 3600) / 60
     )
+}
+
+/// Local time (UTC+8) from Unix epoch seconds, formatted as HH:MM.
+fn wall_clock(epoch_seconds: u64) -> String {
+    const CST_OFFSET_SECONDS: u64 = 8 * 3600;
+    let local = epoch_seconds + CST_OFFSET_SECONDS;
+    format!("{:02}:{:02}", (local / 3600) % 24, (local % 3600) / 60)
+}
+
+fn current_wall_clock() -> Option<String> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(wall_clock(seconds))
 }
 
 /// Sole screen writer, on its own low-priority executor thread.
@@ -207,22 +225,24 @@ pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64, provisioning: Option<Strin
     let mut ticker = Ticker::every(Duration::from_secs(1));
     let mut qr_drawn = false;
     let mut qr_failed = false;
+    let mut status_key: Option<(bool, bool, bool)> = None;
 
     loop {
         let snapshot = bus::ui_snapshot();
         let want_qr = snapshot.provisioning_active && provisioning.is_some();
         if want_qr {
-            if !qr_drawn && !qr_failed {
-                if let Some(payload) = provisioning.as_deref() {
-                    match draw_qr(&mut ui, payload) {
-                        Ok(()) => {
-                            info!("Provisioning QR shown: {payload}");
-                            qr_drawn = true;
-                        }
-                        Err(err) => {
-                            warn!("Provisioning QR: {err:#}");
-                            qr_failed = true;
-                        }
+            if !qr_drawn
+                && !qr_failed
+                && let Some(payload) = provisioning.as_deref()
+            {
+                match draw_qr(&mut ui, payload) {
+                    Ok(()) => {
+                        info!("Provisioning QR shown: {payload}");
+                        qr_drawn = true;
+                    }
+                    Err(err) => {
+                        warn!("Provisioning QR: {err:#}");
+                        qr_failed = true;
                     }
                 }
             }
@@ -235,12 +255,20 @@ pub async fn ui_task(mut ui: Ui, boot_uptime_ms: u64, provisioning: Option<Strin
             }
             state.apply(snapshot);
             let (links, line1, line2) = state.lines();
-            if let Err(err) = ui.draw(
-                links,
-                &uptime_clock(boot_uptime_ms, started),
-                &line1,
-                &line2,
-            ) {
+            let clock = if state.time_synced {
+                current_wall_clock().unwrap_or_else(|| uptime_clock(boot_uptime_ms, started))
+            } else {
+                uptime_clock(boot_uptime_ms, started)
+            };
+            let key = (links.wifi, links.ble, state.time_synced);
+            if status_key != Some(key) {
+                status_key = Some(key);
+                info!(
+                    "Status page: wifi={} ble={} zigbee={} time_synced={} clock={clock}",
+                    links.wifi, links.ble, links.zigbee, state.time_synced
+                );
+            }
+            if let Err(err) = ui.draw(links, &clock, &line1, &line2) {
                 warn!("OLED: {err:#}");
             }
         }
@@ -312,6 +340,9 @@ mod tests {
         let mut state = ViewState::default();
         state.apply(UiSnapshot {
             zigbee_ready: true,
+            wifi_ready: true,
+            ble_ready: true,
+            time_synced: true,
             peer: Some((0x1234, true)),
             latest: [
                 Some((crate::gateway::model::TEMPERATURE, Value::Number(25.5))),
@@ -322,10 +353,19 @@ mod tests {
             provisioning_active: false,
         });
         let (links, line1, line2) = state.lines();
+        assert!(links.wifi);
+        assert!(links.ble);
         assert!(links.zigbee);
         assert_eq!(line1, "PEER 0X1234 UP");
         assert_eq!(line2[0], "TEMP 25.50 C");
         assert_eq!(line2[1], "RH 48.00 %RH");
         assert_eq!(line2[2], "");
+    }
+
+    #[test]
+    fn wall_clock_uses_utc_plus_eight() {
+        assert_eq!(wall_clock(0), "08:00");
+        assert_eq!(wall_clock(16 * 3600 + 5 * 60), "00:05");
+        assert_eq!(wall_clock(1_765_000_000), "13:46");
     }
 }

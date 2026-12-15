@@ -22,7 +22,7 @@
 
 ### 待上板验证
 
-- 配网（`feat/ble-provisioning` 分支）：BLE 外设与 GATT 配网服务已实机验证（广播 `TinyGate-fe0b`；写 Wi-Fi 凭据 → notify `connecting`；写终端绑定 → notify `terminal connecting` 并调用 `tg_ble_connect`）；待真实 SSID 验证 `tg_wifi_connect` 拿到 IP 后 notify `online` 并撤掉二维码。release 固件分区 93.4%（1,836,368/1,966,080），debug 98.3%，后续加功能前需精简或调整分区表。
+- 配网（`feat/ble-provisioning` 分支）：已用真实 AP 验证完整链路——BLE 写 Wi-Fi 凭据 → `tg_wifi_connect` 拿到 IP（`192.168.5.227`）→ notify `online` 并撤掉二维码；状态页 Wi-Fi 图标随 `has_ip` 点亮，SNTP 同步后顶栏显示 UTC+8 墙钟（实测 `09:58`）；终端写入 → notify `terminal connecting` → `tg_ble_connect`。release 固件分区 93.97%（1,847,488/1,966,080），debug 98.3%，后续加功能前需精简或调整分区表。待做：真实 BLE 传感器/控制器终端的连接与数据上报、掉线/重配流程、凭据持久化。
 - 用两台可独立控制的节点检查回调内查表、真实换址、短地址复用、Announce/Leave 与迟到 IEEE 响应的先后关系。确认 Leave 后 SDK 旧映射的失效时序。
 - 验证 Bind 迟到回调和实际绑定上报。选择依赖绑定才上报的设备，检查 Bind 和 Configure Reporting 回执及实际报告。
 - 抓取 OnOff 成功及失败的 TX_CONFIRM，核对地址模式、目标地址与端点、Cluster（OnOff 为 `0x0006`）、TSN、request ID 和 status。typed OnOff 的发送 Cluster 已由本地 SDK 2.1.0 库核实。

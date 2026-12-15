@@ -34,7 +34,7 @@ pub(crate) fn prov_poll() -> Option<(u8, String)> {
         return None;
     }
     let len = usize::from(event.len).min(event.data.len());
-    let bytes: Vec<u8> = event.data[..len].iter().map(|&b| b as u8).collect();
+    let bytes: Vec<u8> = event.data[..len].to_vec();
     Some((event.kind, String::from_utf8_lossy(&bytes).into_owned()))
 }
 

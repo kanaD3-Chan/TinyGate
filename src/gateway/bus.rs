@@ -14,6 +14,12 @@ pub type UplinkReceiver = Receiver<'static, CriticalSectionRawMutex, GatewayEven
 #[derive(Clone, Copy)]
 pub struct UiSnapshot {
     pub zigbee_ready: bool,
+    /// Wi-Fi station has an IPv4 uplink address.
+    pub wifi_ready: bool,
+    /// At least one BLE terminal link is connected.
+    pub ble_ready: bool,
+    /// SNTP has completed at least one successful sync; the wall clock is valid.
+    pub time_synced: bool,
     pub peer: Option<(u16, bool)>,
     /// Latest value per property; one OLED row each so several sensors can be
     /// visible at the same time instead of overwriting a single line.
@@ -26,6 +32,9 @@ impl Default for UiSnapshot {
     fn default() -> Self {
         Self {
             zigbee_ready: false,
+            wifi_ready: false,
+            ble_ready: false,
+            time_synced: false,
             peer: None,
             latest: [None; LATEST_SLOTS],
             provisioning_active: false,
@@ -35,6 +44,9 @@ impl Default for UiSnapshot {
 
 static UI: Mutex<CriticalSectionRawMutex, Cell<UiSnapshot>> = Mutex::new(Cell::new(UiSnapshot {
     zigbee_ready: false,
+    wifi_ready: false,
+    ble_ready: false,
+    time_synced: false,
     peer: None,
     latest: [None; LATEST_SLOTS],
     provisioning_active: false,
@@ -86,9 +98,26 @@ pub fn ui_snapshot() -> UiSnapshot {
 
 /// The provisioning service toggles this when the QR view starts or finishes.
 pub fn set_provisioning_active(active: bool) {
+    update(|state| state.provisioning_active = active);
+}
+
+/// Connection indicators and wall-clock validity for the status page.
+pub fn set_wifi_ready(ready: bool) {
+    update(|state| state.wifi_ready = ready);
+}
+
+pub fn set_ble_ready(ready: bool) {
+    update(|state| state.ble_ready = ready);
+}
+
+pub fn set_time_synced(synced: bool) {
+    update(|state| state.time_synced = synced);
+}
+
+fn update(change: impl FnOnce(&mut UiSnapshot)) {
     UI.lock(|snapshot| {
         let mut state = snapshot.get();
-        state.provisioning_active = active;
+        change(&mut state);
         snapshot.set(state);
     });
 }

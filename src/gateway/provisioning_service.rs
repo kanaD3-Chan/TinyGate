@@ -4,7 +4,8 @@
 //! Writes arrive through the C provisioning queue; this task applies them and
 //! publishes status on the BLE status characteristic. When the station gets an
 //! IP the QR view is dismissed and the panel returns to the status page.
-use crate::drivers::radio::{ble_provision as ble, wifi};
+use crate::drivers::radio::{ble_provision as ble, connectivity, wifi};
+use crate::drivers::sys::{ClockSync, unix_seconds};
 use crate::gateway::bus;
 use embassy_time::{Duration, Timer};
 use log::{info, warn};
@@ -38,6 +39,11 @@ pub async fn provisioning_task(name: String) {
     let mut wifi_initialized = false;
     let mut wifi_requested = false;
     let mut wifi_online = false;
+    let mut sntp: Option<ClockSync> = None;
+    let mut sntp_attempted = false;
+    let mut time_synced = false;
+    let mut wifi_ready = false;
+    let mut ble_ready = false;
 
     loop {
         if let Some((kind, data)) = ble::prov_poll() {
@@ -86,18 +92,51 @@ pub async fn provisioning_task(name: String) {
             }
         }
 
-        if wifi_requested && !wifi_online {
-            let (has_ip, ip) = wifi::status();
-            if has_ip {
-                wifi_online = true;
-                let text = format!(
-                    "{{\"state\":\"online\",\"ip\":\"{}.{}.{}.{}\"}}",
-                    ip[0], ip[1], ip[2], ip[3]
-                );
-                let _ = ble::prov_notify(&text);
-                bus::set_provisioning_active(false);
-                info!("Provisioning complete, uplink {text}");
+        // Status page indicators follow the live driver state, not just the
+        // provisioning transition (an uplink that drops turns the icon off).
+        let (has_ip, ip) = wifi::status();
+        if has_ip != wifi_ready {
+            wifi_ready = has_ip;
+            bus::set_wifi_ready(has_ip);
+        }
+        let links_up = connectivity::ble_links() > 0;
+        if links_up != ble_ready {
+            ble_ready = links_up;
+            bus::set_ble_ready(links_up);
+        }
+
+        if wifi_requested && !wifi_online && has_ip {
+            wifi_online = true;
+            let text = format!(
+                "{{\"state\":\"online\",\"ip\":\"{}.{}.{}.{}\"}}",
+                ip[0], ip[1], ip[2], ip[3]
+            );
+            let _ = ble::prov_notify(&text);
+            bus::set_provisioning_active(false);
+            info!("Provisioning complete, uplink {text}");
+        }
+
+        if wifi_online && !sntp_attempted {
+            sntp_attempted = true;
+            match ClockSync::start() {
+                Ok(client) => {
+                    info!("SNTP started, waiting for wall clock");
+                    sntp = Some(client);
+                }
+                Err(err) => warn!("SNTP start: {err:#}"),
             }
+        }
+
+        if !time_synced
+            && let Some(client) = sntp.as_ref()
+            && client.synced()
+        {
+            time_synced = true;
+            bus::set_time_synced(true);
+            info!(
+                "SNTP synced, wall clock valid (epoch {})",
+                unix_seconds().unwrap_or(0)
+            );
         }
 
         Timer::after(POLL_INTERVAL).await;
