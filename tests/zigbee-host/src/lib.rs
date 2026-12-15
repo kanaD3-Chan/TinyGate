@@ -3,6 +3,8 @@
 
 extern crate self as esp_idf_svc;
 
+#[path = "../../../src/gateway/ble_scan.rs"]
+pub mod ble_scan;
 #[path = "../../../src/gateway/bus.rs"]
 pub mod bus;
 #[path = "../../../src/gateway/command/mod.rs"]
@@ -30,7 +32,7 @@ pub mod uplink {
 }
 
 pub mod gateway {
-    pub use crate::{bus, command, management, mdns, model, provisioning, uplink};
+    pub use crate::{ble_scan, bus, command, management, mdns, model, provisioning, uplink};
 }
 
 pub mod drivers {
