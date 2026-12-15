@@ -7,6 +7,10 @@ extern crate self as esp_idf_svc;
 pub mod bus;
 #[path = "../../../src/gateway/command/mod.rs"]
 pub mod command;
+#[path = "../../../src/gateway/management.rs"]
+pub mod management;
+#[path = "../../../src/gateway/mdns.rs"]
+pub mod mdns;
 #[path = "../../../src/gateway/model.rs"]
 pub mod model;
 #[path = "../../../src/gateway/provisioning.rs"]
@@ -17,7 +21,7 @@ pub mod service;
 pub mod zigbee_event;
 
 pub mod gateway {
-    pub use crate::{bus, command, model, provisioning};
+    pub use crate::{bus, command, management, mdns, model, provisioning};
 }
 
 pub mod drivers {
@@ -626,5 +630,148 @@ mod tests {
         let reporting = reporting(0x0405);
         assert_eq!(reporting.value_type, 0x21);
         assert_eq!(reporting.change, 100u16.to_le_bytes());
+    }
+}
+
+#[cfg(test)]
+mod local_net_tests {
+    use super::management::{GatewayInfo, ManagementState, SnapshotValue};
+    use super::mdns::{MdnsAdvert, build_announcement, build_response};
+    use super::model::{DeviceId, GatewayEvent, HUMIDITY, ILLUMINANCE, TEMPERATURE, Value};
+
+    fn info() -> GatewayInfo {
+        GatewayInfo {
+            gateway_id: "tinygate-dev".to_string(),
+            hostname: "tinygate-fe0b".to_string(),
+            instance_name: "TinyGate-fe0b".to_string(),
+            boot_id: "boot_7".to_string(),
+            boot_counter: 7,
+            port: 8080,
+        }
+    }
+
+    fn advert() -> MdnsAdvert {
+        MdnsAdvert {
+            instance_name: "TinyGate-fe0b".to_string(),
+            hostname: "tinygate-fe0b".to_string(),
+            port: 8080,
+            txt: vec![
+                ("gw".to_string(), "tinygate-dev".to_string()),
+                ("proto".to_string(), "1".to_string()),
+                ("path".to_string(), "/api/v1".to_string()),
+            ],
+        }
+    }
+
+    fn query(name: &str, qtype: u16) -> Vec<u8> {
+        let mut packet = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        for label in name.trim_end_matches('.').split('.') {
+            packet.push(label.len() as u8);
+            packet.extend_from_slice(label.as_bytes());
+        }
+        packet.push(0);
+        packet.extend_from_slice(&qtype.to_be_bytes());
+        packet.extend_from_slice(&1u16.to_be_bytes());
+        packet
+    }
+
+    fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|window| window == needle)
+    }
+
+    #[test]
+    fn management_state_collects_dynamic_properties_and_presence() {
+        let device = DeviceId::from_ieee([1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let mut state = ManagementState::new(info());
+        state.set_network(true, [192, 168, 5, 227]);
+        state.apply_event(GatewayEvent::RadioZigbee { ready: true });
+        state.apply_event(GatewayEvent::PeerPresence {
+            device,
+            address: 0x1234,
+            online: true,
+        });
+        state.apply_event(GatewayEvent::Property {
+            device,
+            endpoint: 1,
+            property: TEMPERATURE,
+            value: Value::Number(23.5),
+        });
+        state.apply_event(GatewayEvent::Property {
+            device,
+            endpoint: 1,
+            property: HUMIDITY,
+            value: Value::Number(48.0),
+        });
+        state.apply_event(GatewayEvent::Property {
+            device,
+            endpoint: 1,
+            property: ILLUMINANCE,
+            value: Value::Number(912.5),
+        });
+
+        let info = state.info_json();
+        assert_eq!(info["gateway_id"], "tinygate-dev");
+        assert_eq!(info["ip"], "192.168.5.227");
+        assert_eq!(info["port"], 8080);
+        assert_eq!(info["zigbee_ready"], true);
+        assert_eq!(info["device_count"], 1);
+
+        let devices = state.devices_json();
+        let list = devices["devices"].as_array().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["device_id"], device.to_string());
+        assert_eq!(list[0]["online"], true);
+        let props = &list[0]["endpoints"]["1"]["properties"];
+        assert_eq!(props["temperature"]["value"], 23.5);
+        assert_eq!(props["temperature"]["unit"], "degC");
+        assert_eq!(props["humidity"]["unit"], "%RH");
+        assert_eq!(props["illuminance"]["value"], 912.5);
+        assert_eq!(
+            state.devices_json()["devices"][0]["endpoints"]["1"]["properties"]["temperature"]
+                ["value"],
+            serde_json::json!(23.5)
+        );
+        let _ = SnapshotValue::Bool(true);
+
+        state.apply_event(GatewayEvent::PeerPresence {
+            device,
+            address: 0x1234,
+            online: false,
+        });
+        let devices = state.devices_json();
+        assert_eq!(devices["devices"][0]["online"], false);
+    }
+
+    #[test]
+    fn mdns_responds_to_ptr_query_with_srv_txt_and_a() {
+        let packet = build_response(
+            &query("_tinygate._tcp.local", 12),
+            &advert(),
+            [192, 168, 5, 227],
+        )
+        .expect("PTR query should be answered");
+        assert_eq!(u16::from_be_bytes([packet[6], packet[7]]), 4);
+        assert!(contains_bytes(&packet, b"TinyGate-fe0b"));
+        assert!(contains_bytes(&packet, b"_tinygate"));
+        assert!(contains_bytes(&packet, b"gw=tinygate-dev"));
+        assert!(contains_bytes(&packet, &[192, 168, 5, 227]));
+    }
+
+    #[test]
+    fn mdns_answers_host_lookup_and_ignores_other_names() {
+        let packet = build_response(
+            &query("TINYGATE-FE0B.local", 1),
+            &advert(),
+            [10, 0, 0, 9],
+        )
+        .expect("case-insensitive A lookup");
+        assert_eq!(u16::from_be_bytes([packet[6], packet[7]]), 1);
+        assert!(contains_bytes(&packet, &[10, 0, 0, 9]));
+
+        assert!(build_response(&query("_http._tcp.local", 12), &advert(), [10, 0, 0, 9]).is_none());
+        // A response packet must never be answered again.
+        let mut response = build_announcement(&advert(), [10, 0, 0, 9]);
+        response[2] |= 0x80;
+        assert!(build_response(&response, &advert(), [10, 0, 0, 9]).is_none());
     }
 }
