@@ -53,4 +53,4 @@ tg://prov?v=1&gw=<gateway_id>&t=<token>
 | BLE 外设配网服务 | Hardware Verified（广播 `TinyGate-fe0b`、GATT 服务/三特征发现、写入与 notify 已在 COM6 实测） | `components/tg_ble/src/tg_ble_prov.c` |
 | 配网任务（BLE→Wi-Fi，终端绑定） | Hardware Verified（真实 AP `Reacher_net` 拿到 IP 后 notify `online` 并撤掉二维码；终端绑定→notify `terminal connecting`→`tg_ble_connect` 已实测） | `src/gateway/provisioning_service.rs` |
 | 状态页连接指示与 SNTP 校时 | Hardware Verified（拿到 IP 后 Wi-Fi 图标转正常，SNTP 同步后顶栏由开机时长切换为 UTC+8 `HH:MM` 墙钟） | `src/drivers/sys/clock.rs`、`src/ui/mod.rs`、`src/gateway/bus.rs` |
-| App 端扫码与 BLE 客户端 | Planned（独立工程）；`tools/ble_prov_test.py` 是主机冒烟脚本（需主机蓝牙开启） | — |
+| App 端扫码与 BLE 客户端 | Implemented（独立 Flutter 工程 `../TinyGate-App`：扫码 / 手动输入、BLE 自动连接、Wi-Fi 状态、终端绑定；`flutter analyze`/单元测试/Release APK 构建通过，真机 BLE 与相机待实测）；`tools/ble_prov_test.py` 是主机冒烟脚本 | `../TinyGate-App` |
