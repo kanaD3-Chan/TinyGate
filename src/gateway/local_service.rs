@@ -9,7 +9,7 @@ use crate::drivers::sys::unix_seconds;
 use crate::gateway::command::{self, SetPower, SubmitError};
 use crate::gateway::management::{self, GatewayInfo};
 use crate::gateway::model::DeviceId;
-use crate::gateway::{bus, mdns};
+use crate::gateway::{bus, mdns, uplink};
 use embassy_time::{Duration, Ticker};
 use log::{info, warn};
 use serde::Deserialize;
@@ -25,6 +25,7 @@ static COMMAND_SEQUENCE: AtomicU32 = AtomicU32::new(0);
 
 #[embassy_executor::task]
 pub async fn local_service_task(info: GatewayInfo) {
+    uplink::init(&info);
     management::init_state(info);
     let receiver = bus::uplink_receiver();
     let mut ticker = Ticker::every(Duration::from_millis(100));
@@ -33,6 +34,7 @@ pub async fn local_service_task(info: GatewayInfo) {
     loop {
         while let Ok(event) = receiver.try_receive() {
             management::update(|state| state.apply_event(event));
+            uplink::record_event(event);
         }
 
         let (has_ip, ip) = wifi::status();
@@ -50,6 +52,7 @@ pub async fn local_service_task(info: GatewayInfo) {
             );
             spawn_thread("http", 16 * 1024, run_http);
             spawn_thread("mdns", 8 * 1024, mdns::run_responder);
+            spawn_thread("uplink", 16 * 1024, uplink::run_uplink);
         }
         ticker.next().await;
     }

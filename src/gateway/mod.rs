@@ -16,4 +16,5 @@ pub mod mdns;
 pub mod model;
 pub mod provisioning;
 pub mod provisioning_service;
+pub mod uplink;
 pub mod zigbee;

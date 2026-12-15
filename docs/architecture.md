@@ -30,6 +30,12 @@ src/
     zigbee/               协调器任务 + 策略状态机
       service.rs          服务编排、状态分发与共享时序表
       service/            peer / pending / command / setup / decode
+    uplink/               MQTT v1 翻译层与 TLS 客户端
+      mod.rs              事件出站队列、心跳/命令线程、构建期 Broker 配置
+      translate.rs        GatewayEvent/ResultEvent/Command <-> 契约 JSON
+      mqtt.rs             MQTT 3.1.1 编解码（QoS1、LWT、SUBSCRIBE、PING）
+      client.rs           非阻塞传输上的 MQTT 会话
+      server_ca.pem       固定 TinyGate-CA 证书（39.107.159.76:8883）
   ui/                     展示层：唯一允许写 OLED 的地方
     mod.rs                图标、状态页文本、低优先级 UI 任务
 ```
@@ -109,7 +115,7 @@ C 事件队列 ──> Zigbee 服务 ──> GatewayEvent ──┬─> UI 最�
 | --- | --- | --- | --- |
 | M1 | Zigbee 接入观察、身份、UI 状态页 | `gateway/zigbee/`、`gateway/identity.rs`、`ui/` | Implemented；Host Tested；Hardware Verified 待上板 |
 | M2 | Zigbee 本地 `set_power`、回读确认、命令去重与结果交付 | `gateway/command/`、`gateway/zigbee/` | Implemented；Host Tested；Hardware Verified 待上板 |
-| M3 | Wi-Fi + MQTT 上云：events/status/commands/results、心跳、断网补传 | `gateway/uplink/`、`drivers/net/wifi.rs`（届时新增） | Planned |
+| M3 | Wi-Fi + MQTT 上云：events/status/commands/results、心跳、断网补传 | `gateway/uplink/`（Wi-Fi 走现有 `drivers/radio/wifi.rs`） | In Progress：events/status/commands/command_results、LWT/心跳、TLS 已实现；本地 Mosquitto + Go 后端与远端 8883 实机验证，持久离线补传待做 |
 | M4 | SD 上的 `rules.toml` 本地 TCA、离线队列持久化 | `gateway/rules/`、`gateway/storage/`、`drivers/board/sdcard.rs`（届时新增） | Planned |
 | M5 | BLE 执行设备接入与 GATT 控制 | `gateway/ble.rs`、`drivers/radio/ble.rs`（届时新增） | Planned |
 | 贯穿 | 掉电保持：mains-loss 检测 + 快速保存窗口、按键交互、配网 | `gateway/power.rs`、`ui/`、`drivers/board/power.rs`（届时新增） | Planned |

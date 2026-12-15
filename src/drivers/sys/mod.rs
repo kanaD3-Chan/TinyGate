@@ -2,5 +2,5 @@
 pub(crate) mod clock;
 pub mod system;
 
-pub(crate) use clock::{ClockSync, unix_seconds};
+pub(crate) use clock::{ClockSync, unix_millis, unix_seconds};
 pub use system::{SystemInfo, system_info};

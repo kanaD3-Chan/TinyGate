@@ -20,8 +20,17 @@ pub mod service;
 #[path = "../../../src/drivers/radio/zigbee_event.rs"]
 pub mod zigbee_event;
 
+pub mod uplink {
+    #[path = "../../../../src/gateway/uplink/client.rs"]
+    pub mod client;
+    #[path = "../../../../src/gateway/uplink/mqtt.rs"]
+    pub mod mqtt;
+    #[path = "../../../../src/gateway/uplink/translate.rs"]
+    pub mod translate;
+}
+
 pub mod gateway {
-    pub use crate::{bus, command, management, mdns, model, provisioning};
+    pub use crate::{bus, command, management, mdns, model, provisioning, uplink};
 }
 
 pub mod drivers {
@@ -773,5 +782,381 @@ mod local_net_tests {
         let mut response = build_announcement(&advert(), [10, 0, 0, 9]);
         response[2] |= 0x80;
         assert!(build_response(&response, &advert(), [10, 0, 0, 9]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod uplink_tests {
+    use super::command::{Failure, Outcome, ResultEvent, SetPower};
+    use super::model::{DeviceId, GatewayEvent, HUMIDITY, TEMPERATURE, Value};
+    use super::uplink::translate::{
+        CommandDecision, EventIdentity, command_result_json, parse_gateway_command, status_json,
+        translate_event,
+    };
+    use serde_json::json;
+
+    fn identity() -> EventIdentity {
+        EventIdentity {
+            gateway_id: "tinygate-dev".to_string(),
+            boot_id: "boot_7".to_string(),
+            boot_counter: 7,
+        }
+    }
+
+    #[test]
+    fn property_event_matches_tinygate_mqtt_contract() {
+        let device = DeviceId::from_ieee([0xc8, 0xda, 0x29, 0xff, 0xfe, 0x0b, 0x5a, 0x64]).unwrap();
+        let event = translate_event(
+            &identity(),
+            3,
+            Some(1_797_000_000_123),
+            12_345,
+            GatewayEvent::Property {
+                device,
+                endpoint: 1,
+                property: TEMPERATURE,
+                value: Value::Number(21.5),
+            },
+        )
+        .expect("finite property");
+        assert_eq!(event["schema_version"], 1);
+        assert_eq!(event["event_id"], "tinygate-dev:boot_7:3");
+        assert_eq!(event["gateway_id"], "tinygate-dev");
+        assert_eq!(event["device_id"], device.to_string());
+        assert_eq!(event["boot_id"], "boot_7");
+        assert_eq!(event["boot_counter"], 7);
+        assert_eq!(event["seq"], 3);
+        assert_eq!(event["type"], "property_reported");
+        assert_eq!(event["occurred_at_ms"], 1_797_000_000_123u64);
+        assert_eq!(event["uptime_ms"], 12_345);
+        assert_eq!(event["replayed"], false);
+        assert_eq!(event["data"]["endpoint"], "1");
+        assert_eq!(event["data"]["property"], "temperature");
+        assert_eq!(event["data"]["value"], 21.5);
+    }
+
+    #[test]
+    fn presence_radio_and_non_finite_numbers_are_handled() {
+        let device = DeviceId::from_ieee([1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let presence = translate_event(
+            &identity(),
+            4,
+            None,
+            99,
+            GatewayEvent::PeerPresence {
+                device,
+                address: 0x1234,
+                online: false,
+            },
+        )
+        .expect("presence event");
+        assert_eq!(presence["type"], "device_presence");
+        assert_eq!(presence["occurred_at_ms"], serde_json::Value::Null);
+        assert_eq!(presence["data"], json!({"online": false}));
+
+        assert!(
+            translate_event(
+                &identity(),
+                5,
+                None,
+                0,
+                GatewayEvent::RadioZigbee { ready: true }
+            )
+            .is_none()
+        );
+        assert!(
+            translate_event(
+                &identity(),
+                6,
+                None,
+                0,
+                GatewayEvent::Property {
+                    device,
+                    endpoint: 1,
+                    property: HUMIDITY,
+                    value: Value::Number(f32::NAN),
+                }
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn status_and_command_results_match_contract() {
+        let status = status_json(&identity(), "conn_7_1", 1, false, None, "0.1.0");
+        assert_eq!(status["online"], false);
+        assert_eq!(status["reported_at_ms"], serde_json::Value::Null);
+        assert_eq!(status["connection_id"], "conn_7_1");
+        assert_eq!(status["connection_seq"], 1);
+
+        let command = SetPower {
+            command_id: "cmd_1".to_string(),
+            device: DeviceId::from_ieee([1; 8]).unwrap(),
+            endpoint: 1,
+            on: true,
+            expires_at_ms: Some(1_797_000_010_000),
+        };
+        let accepted = command_result_json(
+            "tinygate-dev",
+            &ResultEvent {
+                command: command.clone(),
+                outcome: Outcome::Accepted,
+            },
+        );
+        assert_eq!(accepted["status"], "accepted");
+        assert_eq!(accepted["result_seq"], 1);
+        assert_eq!(accepted["reported_state"], serde_json::Value::Null);
+        assert_eq!(accepted["error"], serde_json::Value::Null);
+
+        let succeeded = command_result_json(
+            "tinygate-dev",
+            &ResultEvent {
+                command: command.clone(),
+                outcome: Outcome::Succeeded,
+            },
+        );
+        assert_eq!(succeeded["status"], "succeeded");
+        assert_eq!(succeeded["result_seq"], 2);
+        assert_eq!(succeeded["reported_state"], json!({"power": true}));
+        assert_eq!(succeeded["error"], serde_json::Value::Null);
+
+        let failed = command_result_json(
+            "tinygate-dev",
+            &ResultEvent {
+                command: command.clone(),
+                outcome: Outcome::Failed(Failure::DeviceTimeout),
+            },
+        );
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(failed["error"]["code"], "DEVICE_TIMEOUT");
+
+        let expired = command_result_json(
+            "tinygate-dev",
+            &ResultEvent {
+                command,
+                outcome: Outcome::Expired,
+            },
+        );
+        assert_eq!(expired["status"], "expired");
+        assert_eq!(expired["error"]["code"], "COMMAND_EXPIRED");
+    }
+
+    #[test]
+    fn inbound_command_is_validated_before_the_journal() {
+        let device = "zb_0102030405060708";
+        let payload = json!({
+            "schema_version": 1,
+            "command_id": "cmd_9",
+            "gateway_id": "tinygate-dev",
+            "device_id": device,
+            "endpoint": "1",
+            "action": "set_power",
+            "params": {"power": true},
+            "issued_at_ms": 1_797_000_000_000u64,
+            "expires_at_ms": 1_797_000_005_000u64
+        });
+        match parse_gateway_command(
+            payload.to_string().as_bytes(),
+            "tinygate-dev",
+            Some(1_797_000_001_000),
+        ) {
+            Ok(CommandDecision::Submit(command)) => {
+                assert_eq!(command.command_id, "cmd_9");
+                assert_eq!(command.on, true);
+                assert_eq!(command.endpoint, 1);
+                assert_eq!(command.expires_at_ms, Some(1_797_000_005_000));
+            }
+            _ => panic!("valid command should submit"),
+        }
+
+        let mut unsupported = payload.clone();
+        unsupported["action"] = json!("reboot");
+        match parse_gateway_command(
+            unsupported.to_string().as_bytes(),
+            "tinygate-dev",
+            Some(1_797_000_001_000),
+        ) {
+            Ok(CommandDecision::Reject { status, code, .. }) => {
+                assert_eq!(status, "failed");
+                assert_eq!(code, "UNSUPPORTED_ACTION");
+            }
+            _ => panic!("unsupported action should reject"),
+        }
+
+        match parse_gateway_command(
+            payload.to_string().as_bytes(),
+            "tinygate-dev",
+            Some(1_797_000_006_000),
+        ) {
+            Ok(CommandDecision::Reject { status, code, .. }) => {
+                assert_eq!(status, "expired");
+                assert_eq!(code, "COMMAND_EXPIRED");
+            }
+            _ => panic!("expired command should reject"),
+        }
+
+        match parse_gateway_command(payload.to_string().as_bytes(), "tinygate-dev", None) {
+            Ok(CommandDecision::Reject { code, .. }) => assert_eq!(code, "CLOCK_UNSYNCED"),
+            _ => panic!("unsynced clock should reject"),
+        }
+
+        let mut bad_device = payload.clone();
+        bad_device["device_id"] = json!("not-a-device");
+        match parse_gateway_command(
+            bad_device.to_string().as_bytes(),
+            "tinygate-dev",
+            Some(1_797_000_001_000),
+        ) {
+            Ok(CommandDecision::Reject { code, .. }) => assert_eq!(code, "INVALID_ARGUMENT"),
+            _ => panic!("bad device should reject"),
+        }
+
+        assert!(parse_gateway_command(b"not json", "tinygate-dev", None).is_err());
+        assert!(
+            parse_gateway_command(
+                payload.to_string().as_bytes(),
+                "another-gateway",
+                Some(1_797_000_001_000)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn mqtt_client_round_trip_against_mock_broker() {
+        use super::uplink::client::{MqttClient, PlainTcp};
+        use super::uplink::mqtt::{ConnectConfig, Packet, Will};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::time::Duration;
+
+        fn read_frame(stream: &mut std::net::TcpStream) -> Vec<u8> {
+            let mut header = [0u8; 2];
+            stream.read_exact(&mut header).unwrap();
+            let mut length = usize::from(header[1] & 0x7f);
+            let mut shift = 128;
+            let mut last = header[1];
+            let mut bytes = vec![header[0], header[1]];
+            while last & 0x80 != 0 {
+                let mut next = [0u8; 1];
+                stream.read_exact(&mut next).unwrap();
+                bytes.push(next[0]);
+                last = next[0];
+                length += usize::from(next[0] & 0x7f) * shift;
+                shift *= 128;
+            }
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).unwrap();
+            bytes.extend_from_slice(&body);
+            bytes
+        }
+
+        fn frame(header: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![header];
+            let mut length = body.len();
+            loop {
+                let mut digit = (length % 128) as u8;
+                length /= 128;
+                if length > 0 {
+                    digit |= 0x80;
+                }
+                out.push(digit);
+                if length == 0 {
+                    break;
+                }
+            }
+            out.extend_from_slice(body);
+            out
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let broker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let connect = read_frame(&mut stream);
+            assert_eq!(connect[0] >> 4, 1);
+            assert!(connect.windows(16).any(|w| w == b"tinygate-cmdtest"));
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).unwrap();
+
+            let subscribe = read_frame(&mut stream);
+            assert_eq!(subscribe[0] >> 4, 8);
+            // SUBSCRIBE: header+len(2), packet id(2), topic...
+            let suback = frame(0x90, &[subscribe[2], subscribe[3], 0x01]);
+            stream.write_all(&suback).unwrap();
+
+            let publish = read_frame(&mut stream);
+            assert_eq!(publish[0] >> 4, 3);
+            let topic_len = usize::from(u16::from_be_bytes([publish[2], publish[3]]));
+            let packet_id = [
+                publish[4 + topic_len],
+                publish[5 + topic_len],
+            ];
+            stream
+                .write_all(&frame(0x40, &packet_id))
+                .unwrap();
+
+            let topic = b"tinygate/v1/gateways/tinygate-dev/commands";
+            let payload = br#"{"command_id":"cmd_x"}"#;
+            let mut body = Vec::new();
+            body.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+            body.extend_from_slice(topic);
+            body.extend_from_slice(&9u16.to_be_bytes());
+            body.extend_from_slice(payload);
+            stream.write_all(&frame(0x32, &body)).unwrap();
+            let puback = read_frame(&mut stream);
+            assert_eq!(puback, vec![0x40, 0x02, 0x00, 0x09]);
+
+            let ping = read_frame(&mut stream);
+            assert_eq!(ping, vec![0xC0, 0x00]);
+            stream.write_all(&[0xD0, 0x00]).unwrap();
+
+            // Keep the socket open until the client drops it.
+            let mut sink = [0u8; 16];
+            let _ = stream.read(&mut sink);
+        });
+
+        let transport = PlainTcp::connect("127.0.0.1", address.port(), Duration::from_secs(2))
+            .expect("connect mock broker");
+        let will_payload = br#"{"online":false}"#;
+        let config = ConnectConfig {
+            client_id: "tinygate-cmdtest",
+            keep_alive_secs: 30,
+            username: Some("gw"),
+            password: Some("secret"),
+            will: Some(Will {
+                topic: "tinygate/v1/gateways/tinygate-dev/status",
+                payload: will_payload,
+                qos: 1,
+                retain: true,
+            }),
+        };
+        let mut client = MqttClient::connect(transport, &config).expect("CONNACK");
+        client
+            .subscribe("tinygate/v1/gateways/tinygate-dev/commands", 1)
+            .expect("SUBACK");
+        client
+            .publish(
+                "tinygate/v1/gateways/tinygate-dev/events",
+                b"{\"event_id\":\"e\"}",
+                1,
+                false,
+            )
+            .expect("PUBACK");
+        let message = client
+            .poll(Duration::from_millis(500))
+            .expect("poll")
+            .expect("command message");
+        assert_eq!(message.topic, "tinygate/v1/gateways/tinygate-dev/commands");
+        assert_eq!(message.payload, b"{\"command_id\":\"cmd_x\"}");
+        client.ping().expect("PINGRESP");
+        // Verify the packet type decoder still recognizes the control packets.
+        assert_eq!(
+            super::uplink::mqtt::decode_packet(0xD0, &[]).unwrap(),
+            Packet::PingResp
+        );
+        broker.join().unwrap();
     }
 }

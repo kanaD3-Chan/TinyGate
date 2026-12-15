@@ -48,3 +48,14 @@ pub(crate) fn unix_seconds() -> Option<u64> {
         .ok()
         .map(|duration| duration.as_secs())
 }
+
+/// Wall-clock milliseconds, or `None` until SNTP has set a plausible time.
+pub(crate) fn unix_millis() -> Option<u64> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis()
+        .try_into()
+        .ok()?;
+    (millis > 1_704_067_200_000).then_some(millis)
+}

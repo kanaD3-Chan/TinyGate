@@ -82,10 +82,16 @@ EUI64 在 JOIN/LEAVE 中有效，按 SDK 原始小端字节序保存；短地址
 
 ## 分区与构建
 
-新分区表保持 factory app 起点 0x10000，另在 0x1F0000 配置独立 64KiB `zb_nvs`。
-整个分区布局在 2MiB 内；普通 nvs 不与 Zigbee 网络数据混用。
+板载 Flash 实测为 4MiB；分区表使用 4MiB 布局：factory app 0x10000 / 0x3E0000，
+独立 64KiB `zb_nvs` 位于 0x3F0000。普通 nvs 不与 Zigbee 网络数据混用。
 正常启动绝不自动擦除 NVS；若 zb_nvs 初始化失败，保留错误并停止，检查实际分区与历史数据。
-更换分区表/首次部署应使用新的完整烧录命令，不只更新 app。
+更换分区表/首次部署应使用新的完整烧录命令，不只更新 app（`sdkconfig.defaults` 已选 4MB）。
+`zb_nvs` 偏移从旧 0x1F0000 变更后旧 Zigbee 网络数据失效，协调器会新建网络，副板需要
+擦除自己的 `zb_nvs`（`esptool erase_region 0x1F0000 0x10000`）后在入网窗口内重新加入。
+
+首次启动（`zb_nvs` 为空）时，如果 NimBLE 配网任务与 Zigbee 网络形成同时启动，会卡住
+BDB formation；`gateway/provisioning_service.rs` 现在先等待 `zigbee_ready`（最多 15 秒）
+再初始化 BLE 广播。网关重启但保留 `zb_nvs` 时会直接恢复原 PAN，不需要重新入网。
 
 Cargo 模板通过 ESP_IDF_GLOB 将 partitions.csv 复制到原生 SDK 工程，runner 显式使用该分区表。
 已有本机 `.cargo/config.toml` 需包含模板中的这两项 env 和 runner，不能只依赖旧配置。

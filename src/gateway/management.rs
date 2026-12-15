@@ -66,6 +66,7 @@ pub struct DeviceSnapshot {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GatewayInfo {
+    // identity captured at boot for management, mDNS and cloud uplink
     pub gateway_id: String,
     pub hostname: String,
     pub instance_name: String,
@@ -213,4 +214,9 @@ pub fn ip() -> Option<[u8; 4]> {
 
 pub fn gateway_id() -> Option<String> {
     with_state(|state| state.info.gateway_id.clone())
+}
+
+/// Boot identity used by the MQTT uplink thread.
+pub fn info_snapshot() -> Option<GatewayInfo> {
+    with_state(|state| state.info.clone())
 }

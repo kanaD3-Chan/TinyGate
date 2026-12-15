@@ -1,6 +1,6 @@
 # Known Issues
 
-更新：2026-12-01
+更新：2026-12-15
 
 范围：`main`（7a7958b）+ `audit/agents-compliance`。本清单只记录**尚未解决**的问题；已修正项见文末。
 
@@ -31,6 +31,29 @@
 
 ## Rust 主线（owner：Rust 侧）
 
+### P1 MQTT 上云尚未实现持久断网补传
+
+- 位置：`gateway/uplink/mod.rs` 的 `OUTBOX`（内存 VecDeque，上限 16 条，满时丢弃最旧事件并计数）。
+- 现状：events 翻译、status/LWT、15 秒心跳、commands 接收与 command_results 发布已在本地
+  Mosquitto + Go 后端联调通过；断网期间事件只保留最近 16 条内存记录，重启或长时间断网会丢事件，
+  尚未实现契约中的持久队列与 `replayed=true` 限速补传。
+- 建议：后续在 `gateway/uplink/` 增加有界持久队列（NVS/SD）与补传调度，再宣称 M3 完整。
+
+### P1 远端 MQTT 网关凭据与 ACL 待部署
+
+- 远端 Broker `39.107.159.76:8883`（TLS，证书由 TinyGate-CA 签发）已放行并实机验证握手成功；
+  默认构建使用 `TG_MQTT_HOST/PORT/TLS/USER/PASS` 编译期覆盖，当前默认用户 `tinygate-dev` 尚无密码。
+- 需要服务端为每个 gateway_id 配置独立 MQTT 用户/ACL（publish events/status/command_results，
+  subscribe commands）；`backend` 账号只读，无法代发网关上行。
+- 服务端自动登记边缘子设备的改动见 TinyGate-Server PR（待部署）；当前远端目录仍只有种子设备。
+
+### P2 BLE 设备遥测尚未接入翻译层
+
+- 当前总线上只有 Zigbee 服务发布 `GatewayEvent::Property`/`PeerPresence`；BLE 主线仍只做配网与
+  终端连接，尚未实现 GATT 传感器/执行器协议与 BLE 设备属性事件，因此翻译层目前实际出站的是
+  Zigbee 数据。命令解析也复用 Zigbee `DeviceId`（`zb_` + 16 hex）。
+- 待 BLE 设备模型落地后，在同一 `uplink::record_event` 入口发布事件，并把命令设备 ID 泛化。
+
 ### P2 命令终态落盘失败后的阻塞
 
 - 位置：`gateway/zigbee/service.rs` 的 `RESULT_RETRY_LIMIT`。
@@ -45,6 +68,9 @@
 
 ## 已修正（不在本清单）
 
+- 全新 `zb_nvs` 首次组网与 NimBLE 配网同时启动导致 BDB formation 卡住：`provisioning_service` 先等待 `zigbee_ready`（15 秒上限）再启动 BLE 广播；实机验证空 NVS 下约 0.75 秒完成组网并打开 60 秒入网窗口。
+- 4MB Flash 分区升级：`sdkconfig.defaults` 选择 4MB，factory 0x10000/0x3E0000，zb_nvs 0x3F0000/0x10000；固件含 TLS 后镜像约 2.02MB（49.7%）。
+- 非阻塞 lwIP socket 忽略 `SO_RCVTIMEO` 导致 MQTT 心跳停止：`uplink/client.rs` 的 TCP/TLS 传输统一改为 non-blocking + 显式轮询截止时间。
 - 新增 Zigbee 光照/温湿度传感器接入：协调器端点登记 `0x0400`/`0x0405` client cluster；Rust 以标准簇注册表把发现的 `0x0400`/`0x0402`/`0x0405` 映射为 `illuminance`/`temperature`/`humidity`（含单位与换算）；2026-12-14 实机验证入网 → Read/Bind/Configure Reporting → 上报全链路。
 - `build.rs` 不再把增量 C 构建失败降级为 warning。
 - `Display` 收窄为 crate 私有，UI 是唯一构造者。
@@ -56,6 +82,6 @@
 ## 验证状态
 
 - Build Verified：`cargo build` 通过。
-- Host Tested：`tests/zigbee-host` 21 个测试通过。
+- Host Tested：`tests/zigbee-host` 33 个测试通过（含 MQTT 编解码、翻译、命令校验与 mock broker 往返）。
 - Static：`cargo clippy --all-targets` 无警告；两个 crate 的 `cargo fmt --check` 通过。
-- Hardware Verified：照度 + 温湿度节点（`0x0400`/`0x0402`/`0x0405`）入网、Bind/Configure Reporting 与变化/周期上报已实机验证；本清单其余 C 行为仍待上板确认。
+- Hardware Verified：照度 + 温湿度节点（`0x0400`/`0x0402`/`0x0405`）入网、Bind/Configure Reporting 与变化/周期上报已实机验证；MQTT 翻译层已在本地 Mosquitto + Go 后端验证 events/status/commands/results 与 Web 设备展示，远端 8883 TLS 握手/连接已验证；本清单其余 C 行为仍待上板确认。

@@ -6,14 +6,16 @@
 //! IP the QR view is dismissed and the panel returns to the status page.
 use crate::drivers::radio::{ble_provision as ble, connectivity, wifi};
 use crate::drivers::sys::{ClockSync, unix_seconds};
-use crate::gateway::bus;
+use crate::gateway::{bus, command};
 use embassy_time::{Duration, Timer};
 use log::{info, warn};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+const ZIGBEE_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[embassy_executor::task]
 pub async fn provisioning_task(name: String) {
+    wait_for_zigbee().await;
     if let Err(err) = ble::init() {
         warn!("BLE provisioning init: {err:#}");
         return;
@@ -133,6 +135,7 @@ pub async fn provisioning_task(name: String) {
         {
             time_synced = true;
             bus::set_time_synced(true);
+            command::set_network_time(crate::drivers::sys::unix_millis());
             info!(
                 "SNTP synced, wall clock valid (epoch {})",
                 unix_seconds().unwrap_or(0)
@@ -140,6 +143,20 @@ pub async fn provisioning_task(name: String) {
         }
 
         Timer::after(POLL_INTERVAL).await;
+    }
+}
+
+/// Starting NimBLE while the Zigbee coordinator forms its first network can
+/// stall BDB formation on a virgin `zb_nvs` partition. Bounded wait keeps
+/// provisioning available even if the radio stack fails.
+async fn wait_for_zigbee() {
+    let mut waited = Duration::from_millis(0);
+    while !bus::ui_snapshot().zigbee_ready && waited < ZIGBEE_SETTLE_TIMEOUT {
+        Timer::after(POLL_INTERVAL).await;
+        waited += POLL_INTERVAL;
+    }
+    if !bus::ui_snapshot().zigbee_ready {
+        warn!("BLE provisioning: Zigbee not ready after {ZIGBEE_SETTLE_TIMEOUT:?}, continuing");
     }
 }
 
