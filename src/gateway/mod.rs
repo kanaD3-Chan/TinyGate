@@ -10,6 +10,9 @@
 pub mod bus;
 pub mod command;
 pub mod identity;
+pub mod local_service;
+pub mod management;
+pub mod mdns;
 pub mod model;
 pub mod provisioning;
 pub mod provisioning_service;

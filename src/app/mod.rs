@@ -2,7 +2,10 @@
 use crate::drivers::board::{button, rgb};
 use crate::drivers::radio::connectivity;
 use crate::drivers::sys;
-use crate::gateway::{self, bus, command, identity, provisioning, provisioning_service};
+use crate::gateway::management::{DEFAULT_HTTP_PORT, GatewayInfo};
+use crate::gateway::{
+    self, bus, command, identity, local_service, provisioning, provisioning_service,
+};
 use crate::ui::{self, Ui};
 use anyhow::Result;
 use embassy_executor::{Executor, SpawnError, SpawnToken, Spawner};
@@ -33,9 +36,11 @@ pub fn run() -> Result<()> {
     if provisioning.is_some() {
         bus::set_provisioning_active(true);
     }
+    let local_info = local_gateway_info(&identity, &ble_name);
     spawn_ui(Ui::new(), boot_uptime_ms, provisioning.clone())?;
     MAIN_EXECUTOR.init(Executor::new()).run(|spawner| {
         spawn(spawner, gateway::zigbee::coordinator_service());
+        spawn(spawner, local_service::local_service_task(local_info));
         if provisioning.is_some() {
             spawn(spawner, provisioning_service::provisioning_task(ble_name));
         }
@@ -137,6 +142,19 @@ fn provisioning_plan(identity: &identity::Identity) -> (Option<String>, String) 
         "Provisioning required (wifi_has_ip={wifi_has_ip}, ble_links={ble_links}, ble_name={ble_name}): QR={payload}"
     );
     (Some(payload), ble_name)
+}
+
+/// Identity and names used by the local mDNS/HTTP management service.
+fn local_gateway_info(identity: &identity::Identity, instance_name: &str) -> GatewayInfo {
+    let mac = connectivity::mac();
+    GatewayInfo {
+        gateway_id: identity.gateway_id().to_string(),
+        hostname: format!("tinygate-{:02x}{:02x}", mac[4], mac[5]),
+        instance_name: instance_name.to_string(),
+        boot_id: identity.boot_id.clone(),
+        boot_counter: identity.boot_counter,
+        port: DEFAULT_HTTP_PORT,
+    }
 }
 
 /// The screen gets its own low-priority executor thread. Without a panel the
