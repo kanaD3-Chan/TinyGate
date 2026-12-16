@@ -14,7 +14,7 @@ use crate::gateway::settings::{BleBinding, BleStore};
 use crate::gateway::{bus, command};
 use embassy_time::{Duration, Instant, Timer};
 use esp_idf_svc::sys;
-use log::{info, warn};
+use log::{debug, info, warn};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const ZIGBEE_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -720,6 +720,8 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
     let mut active_control: Option<TerminalControl> = None;
     let mut next_gatt_id: u32 = 0;
     let mut last_scan_devices: Vec<ScannedDevice> = Vec::new();
+    let mut saved_binding: Option<BleBinding> = None;
+    let mut next_binding_retry = Instant::now() + Duration::from_secs(10);
 
     // Restore Wi-Fi credentials and the last paired BLE terminal from NVS.
     match wifi::load_credentials() {
@@ -745,24 +747,26 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
     if let Some(binding) = ble_store.load() {
         let display = ble_scan::display_address(binding.address);
         let device = ble_device_id(binding.address);
+        let pending = PendingConnect {
+            address: display.clone(),
+            name: binding.name.clone(),
+            address_le: binding.address,
+            address_type: binding.address_type,
+            role: binding.role,
+            device,
+            deadline: Instant::now() + CONNECT_TIMEOUT,
+        };
         match ble::connect(binding.address, binding.address_type) {
             Ok(()) => {
                 info!(
                     "BLE auto-connect requested for saved binding: {} ({display})",
                     binding.name
                 );
-                pending_connect = Some(PendingConnect {
-                    address: display,
-                    name: binding.name,
-                    address_le: binding.address,
-                    address_type: binding.address_type,
-                    role: binding.role,
-                    device,
-                    deadline: Instant::now() + CONNECT_TIMEOUT,
-                });
+                pending_connect = Some(pending);
             }
             Err(err) => warn!("BLE auto-connect failed for {}: {err:#}", binding.name),
         }
+        saved_binding = Some(binding);
     }
 
     loop {
@@ -884,6 +888,7 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                     Some(control.connection),
                 ));
             }
+            next_binding_retry = Instant::now() + Duration::from_secs(5);
         }
 
         for _ in 0..MAX_GATT_EVENTS_PER_TICK {
@@ -898,12 +903,15 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                             if let Some(device) = pending.device {
                                 publish_presence(device, true);
                             }
-                            ble_store.save(&BleBinding {
+                            let binding = BleBinding {
                                 name: pending.name.clone(),
                                 address: pending.address_le,
                                 address_type: pending.address_type,
                                 role: pending.role,
-                            });
+                            };
+                            ble_store.save(&binding);
+                            saved_binding = Some(binding);
+                            next_binding_retry = Instant::now() + Duration::from_secs(15);
                             let _ = ble::prov_notify(&ble_scan::terminal_json(
                                 "connected",
                                 Some(&pending.address),
@@ -929,6 +937,7 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                                 Some(&pending.address),
                                 None,
                             ));
+                            next_binding_retry = Instant::now() + Duration::from_secs(10);
                         }
                     } else if status == 0 {
                         info!("BLE central link up: conn {connection}");
@@ -954,6 +963,7 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                             Some(&control.address),
                             Some(connection),
                         ));
+                        next_binding_retry = Instant::now() + Duration::from_secs(5);
                     }
                 }
                 Ok(Some(event)) => {
@@ -980,6 +990,39 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                 Some(&pending.address),
                 None,
             ));
+            next_binding_retry = Instant::now() + Duration::from_secs(10);
+        }
+
+        // A saved pairing may come online later (e.g. terminal rebooted while
+        // the gateway was down); retry gently while no session is in flight.
+        if active_control.is_none()
+            && pending_connect.is_none()
+            && scan.is_none()
+            && Instant::now() >= next_binding_retry
+            && let Some(binding) = saved_binding.as_ref()
+        {
+            let display = ble_scan::display_address(binding.address);
+            let device = ble_device_id(binding.address);
+            let pending = PendingConnect {
+                address: display.clone(),
+                name: binding.name.clone(),
+                address_le: binding.address,
+                address_type: binding.address_type,
+                role: binding.role,
+                device,
+                deadline: Instant::now() + CONNECT_TIMEOUT,
+            };
+            match ble::connect(binding.address, binding.address_type) {
+                Ok(()) => {
+                    info!("BLE auto-connect retry: {} ({display})", binding.name);
+                    pending_connect = Some(pending);
+                    next_binding_retry = Instant::now() + Duration::from_secs(15);
+                }
+                Err(err) => {
+                    debug!("BLE auto-connect retry deferred: {err:#}");
+                    next_binding_retry = Instant::now() + Duration::from_secs(10);
+                }
+            }
         }
 
         // Status page indicators follow the live driver state, not just the
