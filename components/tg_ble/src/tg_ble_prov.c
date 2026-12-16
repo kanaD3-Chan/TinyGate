@@ -204,6 +204,10 @@ static void start_advertising(void)
     struct ble_gap_adv_params params = {0};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    /* Relax provisioning advertising from NimBLE's 30..60 ms default to 200..300 ms
+     * so Wi-Fi keeps priority airtime while the phone app still discovers quickly. */
+    params.itvl_min = 320;
+    params.itvl_max = 480;
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &params,
                            prov_gap, NULL);
     if (rc && rc != BLE_HS_EALREADY) {

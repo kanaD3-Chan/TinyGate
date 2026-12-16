@@ -26,6 +26,8 @@ const STATUS_INTERVAL: Duration = Duration::from_secs(15);
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const IDLE_POLL: Duration = Duration::from_millis(30);
 const RECONNECT_DELAY: Duration = Duration::from_secs(3);
+const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const STABLE_SESSION_THRESHOLD: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 const TOPIC_ROOT: &str = "tinygate/v1/gateways";
 
@@ -184,8 +186,10 @@ pub fn run_uplink() {
         config.port
     );
     let mut connection_seq: u64 = 0;
+    let mut retry_delay = RECONNECT_DELAY;
     loop {
         if management::ip().is_none() {
+            retry_delay = RECONNECT_DELAY;
             std::thread::sleep(Duration::from_secs(1));
             continue;
         }
@@ -199,10 +203,21 @@ pub fn run_uplink() {
             boot_id: info.boot_id.clone(),
             boot_counter: info.boot_counter,
         };
-        if let Err(error) = run_session(&config, &identity, connection_seq) {
-            warn!("MQTT uplink session ended: {error}");
+        let started = Instant::now();
+        match run_session(&config, &identity, connection_seq) {
+            Ok(()) => {
+                retry_delay = RECONNECT_DELAY;
+            }
+            Err(error) => {
+                warn!("MQTT uplink session ended: {error}");
+                if started.elapsed() >= STABLE_SESSION_THRESHOLD {
+                    retry_delay = RECONNECT_DELAY;
+                } else {
+                    retry_delay = (retry_delay * 2).min(MAX_RECONNECT_DELAY);
+                }
+            }
         }
-        std::thread::sleep(RECONNECT_DELAY);
+        std::thread::sleep(retry_delay);
     }
 }
 
@@ -266,6 +281,9 @@ fn run_session(
     let mut last_status = Instant::now();
     let mut last_ping = Instant::now();
     loop {
+        if crate::gateway::management::ip().is_none() {
+            return Err(MqttError::Closed);
+        }
         publish_pending_results(&mut client, identity, &results_topic)?;
 
         for _ in 0..4 {
@@ -455,6 +473,9 @@ mod tls_transport {
             };
             let deadline = Instant::now() + Duration::from_secs(12);
             loop {
+                if crate::gateway::management::ip().is_none() {
+                    return Err("Wi-Fi uplink lost during TLS handshake".to_string());
+                }
                 match tls.connect(host, port, &config) {
                     Ok(_) => return Ok(Self { tls }),
                     Err(error) if is_want(error.code()) => {

@@ -280,51 +280,74 @@ fn normalize(name: &str) -> String {
     name.trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Blocking mDNS responder loop; runs on a dedicated thread once Wi-Fi has an
-/// IPv4 address.
-pub fn run_responder() {
+fn open_multicast_socket(local_ip: [u8; 4]) -> Option<UdpSocket> {
     let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, MDNS_PORT)) {
         Ok(socket) => socket,
         Err(err) => {
             warn!("mDNS bind :{MDNS_PORT} failed: {err}");
-            return;
+            return None;
         }
     };
-    let local_ip = management::ip().map(Ipv4Addr::from);
-    let joined = match local_ip {
-        Some(ip) => socket.join_multicast_v4(&MULTICAST_ADDR, &ip),
-        None => socket.join_multicast_v4(&MULTICAST_ADDR, &Ipv4Addr::UNSPECIFIED),
-    };
-    if let Err(err) = joined {
+    if let Err(err) = socket.join_multicast_v4(&MULTICAST_ADDR, &Ipv4Addr::from(local_ip)) {
         warn!("mDNS join multicast failed: {err}");
-        return;
+        return None;
     }
     let _ = socket.set_multicast_ttl_v4(255);
     let _ = socket.set_multicast_loop_v4(false);
     let _ = socket.set_read_timeout(Some(Duration::from_millis(500)));
-    info!(
-        "mDNS responder ready: {} as {}.local on :{MDNS_PORT}",
-        SERVICE_TYPE,
-        MdnsAdvert::from_state()
-            .map(|advert| advert.hostname)
-            .unwrap_or_else(|| "tinygate".to_string())
-    );
+    Some(socket)
+}
 
+/// Blocking mDNS responder loop; runs on a dedicated thread once Wi-Fi has an
+/// IPv4 address and re-joins multicast whenever the station IP returns/changes.
+pub fn run_responder() {
+    let mut socket: Option<UdpSocket> = None;
+    let mut active_ip: Option<[u8; 4]> = None;
     let mut buffer = [0u8; 1500];
     let mut last_announce: Option<Instant> = None;
     loop {
+        let current_ip = management::ip();
+        let Some(ip) = current_ip else {
+            socket = None;
+            active_ip = None;
+            last_announce = None;
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        };
+
+        if active_ip != Some(ip) || socket.is_none() {
+            // Drop any old :5353 socket first, then re-bind and re-join 224.0.0.251.
+            drop(socket.take());
+            socket = open_multicast_socket(ip);
+            if socket.is_none() {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            active_ip = Some(ip);
+            last_announce = None;
+            info!(
+                "mDNS responder ready: {} as {}.local on :{MDNS_PORT}",
+                SERVICE_TYPE,
+                MdnsAdvert::from_state()
+                    .map(|advert| advert.hostname)
+                    .unwrap_or_else(|| "tinygate".to_string())
+            );
+        }
+
+        let Some(sock) = socket.as_ref() else {
+            continue;
+        };
+
         let now = Instant::now();
         let should_announce =
             last_announce.is_none_or(|last| now.duration_since(last) >= ANNOUNCE_INTERVAL);
-        if should_announce
-            && let (Some(advert), Some(ip)) = (MdnsAdvert::from_state(), management::ip())
-        {
+        if should_announce && let Some(advert) = MdnsAdvert::from_state() {
             let packet = build_announcement(&advert, ip);
-            let _ = socket.send_to(&packet, SocketAddr::from((MULTICAST_ADDR, MDNS_PORT)));
+            let _ = sock.send_to(&packet, SocketAddr::from((MULTICAST_ADDR, MDNS_PORT)));
             last_announce = Some(now);
         }
 
-        let (len, source) = match socket.recv_from(&mut buffer) {
+        let (len, source) = match sock.recv_from(&mut buffer) {
             Ok(value) => value,
             Err(err)
                 if err.kind() == std::io::ErrorKind::WouldBlock
@@ -334,6 +357,8 @@ pub fn run_responder() {
             }
             Err(err) => {
                 warn!("mDNS recv failed: {err}");
+                socket = None;
+                active_ip = None;
                 continue;
             }
         };
@@ -341,16 +366,16 @@ pub fn run_responder() {
         let Some(advert) = MdnsAdvert::from_state() else {
             continue;
         };
-        let Some(ip) = management::ip() else {
+        let Some(live_ip) = management::ip() else {
             continue;
         };
-        if let Some(response) = build_response(&buffer[..len], &advert, ip) {
+        if let Some(response) = build_response(&buffer[..len], &advert, live_ip) {
             let target = if source.port() == MDNS_PORT {
                 SocketAddr::from((MULTICAST_ADDR, MDNS_PORT))
             } else {
                 source
             };
-            if let Err(err) = socket.send_to(&response, target) {
+            if let Err(err) = sock.send_to(&response, target) {
                 warn!("mDNS reply to {target} failed: {err}");
             } else {
                 debug!("mDNS replied {} bytes to {target}", response.len());

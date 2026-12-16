@@ -4,16 +4,18 @@
 //! Writes arrive through the C provisioning queue; this task applies them and
 //! publishes status on the BLE status characteristic. When the station gets an
 //! IP the QR view is dismissed and the panel returns to the status page.
-use crate::drivers::radio::{ble_provision as ble, connectivity, wifi};
+use crate::drivers::radio::{ble_provision as ble, coex, connectivity, wifi};
 use crate::drivers::sys::{ClockSync, unix_seconds};
 use crate::gateway::ble_scan::{
     self, ScanCollector, ScannedDevice, TerminalCommand, TerminalRole,
 };
 use crate::gateway::model::{BRIGHTNESS, DeviceId, GatewayEvent, Value};
 use crate::gateway::settings::{BleBinding, BleStore};
+use crate::gateway::wifi_keepalive::{
+    Action as WifiAction, LinkSnapshot, WifiKeepalive, next_backoff,
+};
 use crate::gateway::{bus, command};
 use embassy_time::{Duration, Instant, Timer};
-use esp_idf_svc::sys;
 use log::{debug, info, warn};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -21,6 +23,8 @@ const ZIGBEE_SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 const BRIGHTNESS_CONFIRM_TIMEOUT: Duration = Duration::from_secs(3);
+const BLE_RETRY_MIN: Duration = Duration::from_secs(10);
+const BLE_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_SCAN_EVENTS_PER_TICK: usize = 16;
 const MAX_GATT_EVENTS_PER_TICK: usize = 16;
 
@@ -57,15 +61,85 @@ fn publish_brightness(device: DeviceId, value: u8) {
     });
 }
 
-fn configure_coexistence() {
-    // SAFETY: coexistence priority calls are plain SDK setters valid after
-    // radio initialization; error returns are non-fatal.
-    unsafe {
-        let _ = sys::esp_coex_preference_set(sys::esp_coex_prefer_t_ESP_COEX_PREFER_BALANCE);
-        sys::esp_coex_ieee802154_txrx_pti_set(sys::ieee802154_coex_event_t_IEEE802154_LOW);
-        sys::esp_coex_ieee802154_ack_pti_set(sys::ieee802154_coex_event_t_IEEE802154_LOW);
+fn link_snapshot(status: &wifi::WifiStatus) -> LinkSnapshot {
+    LinkSnapshot {
+        initialized: status.initialized,
+        scanning: status.scanning,
+        connecting: status.connecting,
+        disconnecting: status.disconnecting,
+        associated: status.associated,
+        has_ip: status.has_ip,
+        disconnect_reason: status.disconnect_reason,
     }
-    info!("Coexistence: WiFi/BLE balanced, 802.15.4 TX/RX low priority");
+}
+
+fn step_wifi_keepalive(
+    keepalive: &mut WifiKeepalive,
+    wifi_online: &mut bool,
+    now: Instant,
+) -> wifi::WifiStatus {
+    let status = wifi::full_status();
+    let snap = link_snapshot(&status);
+    let (transition, action) = keepalive.poll(&snap, *wifi_online, now);
+    *wifi_online = status.has_ip;
+
+    if transition.lost_ip {
+        warn!(
+            "Wi-Fi uplink lost (associated={}, reason={}); keepalive scheduled reconnect",
+            status.associated, status.disconnect_reason
+        );
+    }
+
+    if transition.gained_ip {
+        if let Some((ssid, password)) = keepalive.take_pending_save() {
+            match wifi::save_credentials(&ssid, &password) {
+                Ok(()) => info!(
+                    "Wi-Fi credentials saved to flash (ssid {} bytes)",
+                    ssid.len()
+                ),
+                Err(err) => warn!("Wi-Fi credentials save failed: {err:#}"),
+            }
+        }
+        let text = format!(
+            "{{\"state\":\"online\",\"ip\":\"{}.{}.{}.{}\"}}",
+            status.ipv4[0], status.ipv4[1], status.ipv4[2], status.ipv4[3]
+        );
+        if keepalive.take_notify_online() {
+            let _ = ble::prov_notify(&text);
+        }
+        bus::set_provisioning_active(false);
+        info!("Wi-Fi uplink ready: {text}");
+    }
+
+    match action {
+        WifiAction::Disconnect => match wifi::disconnect() {
+            Ok(()) => {
+                info!("Wi-Fi keepalive: reset stalled link/session before reconnect");
+                keepalive.on_disconnect_submitted(now, true);
+            }
+            Err(err) => {
+                warn!("Wi-Fi disconnect failed: {err:#}");
+                keepalive.on_disconnect_submitted(now, false);
+            }
+        },
+        WifiAction::Connect { ssid, password } => match wifi::connect(&ssid, &password) {
+            Ok(()) => {
+                info!(
+                    "Wi-Fi connect requested (ssid {} bytes, reason={})",
+                    ssid.len(),
+                    status.disconnect_reason
+                );
+                keepalive.on_connect_submitted(now, true);
+            }
+            Err(err) => {
+                warn!("Wi-Fi connect failed: {err:#}");
+                keepalive.on_connect_submitted(now, false);
+            }
+        },
+        WifiAction::None => {}
+    }
+
+    status
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -704,12 +778,12 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
         return;
     }
     info!("BLE provisioning advertising as {name}");
-    configure_coexistence();
+    coex::yield_zigbee();
+    let mut zigbee_coex_confirmed = bus::ui_snapshot().zigbee_ready;
 
     let mut wifi_initialized = false;
-    let mut wifi_requested = false;
     let mut wifi_online = false;
-    let mut pending_wifi_credentials: Option<(String, String)> = None;
+    let mut wifi_keepalive = WifiKeepalive::new();
     let mut sntp: Option<ClockSync> = None;
     let mut sntp_attempted = false;
     let mut time_synced = false;
@@ -721,23 +795,17 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
     let mut next_gatt_id: u32 = 0;
     let mut last_scan_devices: Vec<ScannedDevice> = Vec::new();
     let mut saved_binding: Option<BleBinding> = None;
-    let mut next_binding_retry = Instant::now() + Duration::from_secs(10);
+    let mut ble_retry_delay = BLE_RETRY_MIN;
+    let mut next_binding_retry = Instant::now();
 
     // Restore Wi-Fi credentials and the last paired BLE terminal from NVS.
     match wifi::load_credentials() {
         Ok(Some((ssid, password))) => match wifi::init() {
             Ok(()) => {
                 wifi_initialized = true;
-                match wifi::connect(&ssid, &password) {
-                    Ok(()) => {
-                        wifi_requested = true;
-                        info!(
-                            "Wi-Fi auto-connect started from flash (ssid {} bytes)",
-                            ssid.len()
-                        );
-                    }
-                    Err(err) => warn!("Wi-Fi auto-connect failed: {err:#}"),
-                }
+                wifi_keepalive.set_saved(ssid, password, Instant::now());
+                step_wifi_keepalive(&mut wifi_keepalive, &mut wifi_online, Instant::now());
+                next_binding_retry = Instant::now() + Duration::from_secs(6);
             }
             Err(err) => warn!("Wi-Fi init: {err:#}"),
         },
@@ -745,27 +813,11 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
         Err(err) => warn!("Saved Wi-Fi credentials unavailable: {err:#}"),
     }
     if let Some(binding) = ble_store.load() {
-        let display = ble_scan::display_address(binding.address);
-        let device = ble_device_id(binding.address);
-        let pending = PendingConnect {
-            address: display.clone(),
-            name: binding.name.clone(),
-            address_le: binding.address,
-            address_type: binding.address_type,
-            role: binding.role,
-            device,
-            deadline: Instant::now() + CONNECT_TIMEOUT,
-        };
-        match ble::connect(binding.address, binding.address_type) {
-            Ok(()) => {
-                info!(
-                    "BLE auto-connect requested for saved binding: {} ({display})",
-                    binding.name
-                );
-                pending_connect = Some(pending);
-            }
-            Err(err) => warn!("BLE auto-connect failed for {}: {err:#}", binding.name),
-        }
+        info!(
+            "Saved BLE binding loaded: {} ({})",
+            binding.name,
+            ble_scan::display_address(binding.address)
+        );
         saved_binding = Some(binding);
     }
 
@@ -798,19 +850,13 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                                     }
                                 }
                             }
-                            match wifi::connect(&ssid, &password) {
-                                Ok(()) => {
-                                    wifi_requested = true;
-                                    pending_wifi_credentials = Some((ssid, password));
-                                    let _ = ble::prov_notify("{\"state\":\"connecting\"}");
-                                }
-                                Err(err) => {
-                                    warn!("Wi-Fi connect: {err:#}");
-                                    let _ = ble::prov_notify(
-                                        "{\"state\":\"failed\",\"reason\":\"connect\"}",
-                                    );
-                                }
-                            }
+                            let _ = ble::prov_notify("{\"state\":\"connecting\"}");
+                            wifi_keepalive.set_provisioned(ssid, password, Instant::now());
+                            step_wifi_keepalive(
+                                &mut wifi_keepalive,
+                                &mut wifi_online,
+                                Instant::now(),
+                            );
                         }
                     }
                 }
@@ -911,6 +957,7 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                             };
                             ble_store.save(&binding);
                             saved_binding = Some(binding);
+                            ble_retry_delay = BLE_RETRY_MIN;
                             next_binding_retry = Instant::now() + Duration::from_secs(15);
                             let _ = ble::prov_notify(&ble_scan::terminal_json(
                                 "connected",
@@ -993,12 +1040,33 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
             next_binding_retry = Instant::now() + Duration::from_secs(10);
         }
 
+        if !zigbee_coex_confirmed && bus::ui_snapshot().zigbee_ready {
+            zigbee_coex_confirmed = true;
+            coex::yield_zigbee();
+        }
+
+        let now = Instant::now();
+        let was_wifi_online = wifi_online;
+        let wifi_status = step_wifi_keepalive(&mut wifi_keepalive, &mut wifi_online, now);
+        if wifi_online && !was_wifi_online {
+            if let Err(err) = wifi::apply_runtime_keepalive() {
+                warn!("Wi-Fi keepalive re-apply failed: {err:#}");
+            }
+            let settle_until = now + Duration::from_secs(6);
+            if next_binding_retry < settle_until {
+                next_binding_retry = settle_until;
+            }
+        }
+        let wifi_snap = link_snapshot(&wifi_status);
+
         // A saved pairing may come online later (e.g. terminal rebooted while
-        // the gateway was down); retry gently while no session is in flight.
+        // the gateway was down); retry with bounded backoff, and defer while
+        // Wi-Fi is actively connecting/scanning so Wi-Fi keeps 2.4 GHz priority.
         if active_control.is_none()
             && pending_connect.is_none()
             && scan.is_none()
-            && Instant::now() >= next_binding_retry
+            && now >= next_binding_retry
+            && !wifi_keepalive.should_yield_ble_retry(&wifi_snap)
             && let Some(binding) = saved_binding.as_ref()
         {
             let display = ble_scan::display_address(binding.address);
@@ -1010,52 +1078,32 @@ pub async fn provisioning_task(name: String, ble_store: BleStore) {
                 address_type: binding.address_type,
                 role: binding.role,
                 device,
-                deadline: Instant::now() + CONNECT_TIMEOUT,
+                deadline: now + CONNECT_TIMEOUT,
             };
             match ble::connect(binding.address, binding.address_type) {
                 Ok(()) => {
                     info!("BLE auto-connect retry: {} ({display})", binding.name);
                     pending_connect = Some(pending);
-                    next_binding_retry = Instant::now() + Duration::from_secs(15);
+                    next_binding_retry = now + ble_retry_delay;
+                    ble_retry_delay = next_backoff(ble_retry_delay, BLE_RETRY_MAX);
                 }
                 Err(err) => {
                     debug!("BLE auto-connect retry deferred: {err:#}");
-                    next_binding_retry = Instant::now() + Duration::from_secs(10);
+                    next_binding_retry = now + BLE_RETRY_MIN;
                 }
             }
         }
 
         // Status page indicators follow the live driver state, not just the
         // provisioning transition (an uplink that drops turns the icon off).
-        let (has_ip, ip) = wifi::status();
-        if has_ip != wifi_ready {
-            wifi_ready = has_ip;
-            bus::set_wifi_ready(has_ip);
+        if wifi_status.has_ip != wifi_ready {
+            wifi_ready = wifi_status.has_ip;
+            bus::set_wifi_ready(wifi_status.has_ip);
         }
         let links_up = connectivity::ble_links() > 0;
         if links_up != ble_ready {
             ble_ready = links_up;
             bus::set_ble_ready(links_up);
-        }
-
-        if wifi_requested && !wifi_online && has_ip {
-            wifi_online = true;
-            if let Some((ssid, password)) = pending_wifi_credentials.take() {
-                match wifi::save_credentials(&ssid, &password) {
-                    Ok(()) => info!(
-                        "Wi-Fi credentials saved to flash (ssid {} bytes)",
-                        ssid.len()
-                    ),
-                    Err(err) => warn!("Wi-Fi credentials save failed: {err:#}"),
-                }
-            }
-            let text = format!(
-                "{{\"state\":\"online\",\"ip\":\"{}.{}.{}.{}\"}}",
-                ip[0], ip[1], ip[2], ip[3]
-            );
-            let _ = ble::prov_notify(&text);
-            bus::set_provisioning_active(false);
-            info!("Provisioning complete, uplink {text}");
         }
 
         if wifi_online && !sntp_attempted {

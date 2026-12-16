@@ -184,7 +184,9 @@ int ble_gap_disc_cancel(void)
 int ble_gap_connect(uint8_t own, const ble_addr_t *peer, int32_t duration,
                     const struct ble_gap_conn_params *params, ble_gap_event_fn *cb, void *arg)
 {
-    assert(!locked && own == 0 && peer && duration == 10000 && !params);
+    assert(!locked && own == 0 && peer && duration == 10000 && params);
+    assert(params->scan_window > 0 && params->scan_window <= params->scan_itvl);
+    assert(params->itvl_min > 0 && params->itvl_min <= params->itvl_max);
     fake.connect = (fake_gap_t){cb, arg};
     return 0;
 }

@@ -33,9 +33,13 @@ pub mod uplink {
     pub mod translate;
 }
 
+#[path = "../../../src/gateway/wifi_keepalive.rs"]
+pub mod wifi_keepalive;
+
 pub mod gateway {
     pub use crate::{
         ble_scan, bus, command, management, mdns, model, provisioning, settings, uplink,
+        wifi_keepalive,
     };
 }
 

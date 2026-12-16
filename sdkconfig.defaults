@@ -22,6 +22,13 @@ CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
 CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
 CONFIG_BT_NIMBLE_EXT_ADV=n
 CONFIG_BT_NIMBLE_MAX_CONNECTIONS=2
+# Cap Coded-PHY BLE burst duration under coexistence so Wi-Fi airtime stays protected.
+CONFIG_BT_LE_COEX_PHY_CODED_TX_RX_TLIM_EN=y
+
+# Restore last DHCPv4 lease quickly on transient Wi-Fi reconnects.
+CONFIG_LWIP_DHCP_RESTORE_LAST_IP=y
+# Fast RF sleep recovery when individual beacons collide under coexistence.
+CONFIG_ESP_WIFI_SLP_BEACON_LOST_OPT=y
 
 # Zigbee 2.x: native C6 coordinator, storage isolated from app NVS.
 CONFIG_ZB_ENABLED=y

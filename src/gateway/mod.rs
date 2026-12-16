@@ -19,4 +19,5 @@ pub mod provisioning;
 pub mod provisioning_service;
 pub mod settings;
 pub mod uplink;
+pub mod wifi_keepalive;
 pub mod zigbee;

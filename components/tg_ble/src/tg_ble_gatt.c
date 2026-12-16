@@ -310,7 +310,19 @@ esp_err_t tg_ble_connect(const uint8_t address[6], uint8_t type)
         bool current = s_connect_token == token;
         portEXIT_CRITICAL(&tg_ble_lock);
         if (!current) return ESP_FAIL;
-        rc = ble_gap_connect(own, &peer, 10000, NULL, link_gap, (void *)token);
+        /* Bounded 15% initiation scan duty (15 ms / 100 ms) and 60..100 ms
+         * connection interval preserve contiguous Wi-Fi windows under 3-radio coex. */
+        const struct ble_gap_conn_params params = {
+            .scan_itvl = 160,
+            .scan_window = 24,
+            .itvl_min = 48,
+            .itvl_max = 80,
+            .latency = 0,
+            .supervision_timeout = 500,
+            .min_ce_len = 0,
+            .max_ce_len = 0,
+        };
+        rc = ble_gap_connect(own, &peer, 10000, &params, link_gap, (void *)token);
     }
     if (rc) {
         portENTER_CRITICAL(&tg_ble_lock);

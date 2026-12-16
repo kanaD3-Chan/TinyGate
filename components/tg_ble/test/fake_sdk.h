@@ -80,7 +80,12 @@ struct ble_gap_disc_params {
     unsigned passive : 1;
     unsigned filter_duplicates : 1;
 };
-struct ble_gap_conn_params;
+struct ble_gap_conn_params {
+    uint16_t scan_itvl, scan_window;
+    uint16_t itvl_min, itvl_max;
+    uint16_t latency, supervision_timeout;
+    uint16_t min_ce_len, max_ce_len;
+};
 struct ble_gap_event {
     int type;
     union {
